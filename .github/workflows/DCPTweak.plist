@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  KHÔNG có key Filter => ElleKit/MobileSubstrate inject vào MỌI process:
+  SpringBoard, Preferences, lockdownd, usbmuxd, WebContent, Shopee/Bee, app thứ 3.
+  Đây là điều kiện để Settings > About, 3uTools (PC) và hook anti-JB có tác dụng.
+  Tweak tự guard bằng objc_getClass/class_getInstanceMethod + @try/@catch.
+-->
+<dict/>
+</plist>
