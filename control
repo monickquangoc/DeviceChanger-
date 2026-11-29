@@ -1,9 +1,12 @@
 Package: com.outcome.devicechangerpro
 Name: DeviceChanger Pro
-Version: 1.0.0
-Architecture: iphoneos-arm64
-Description: 1-Click Device Spoofer, Location Faker & JB Bypass
+Version: 3.0.0
 Maintainer: outcome
 Author: outcome
 Section: Tweaks
+Architecture: iphoneos-arm64
 Depends: ellekit, mobilesubstrate, firmware (>= 15.0)
+Description: Device spoofer trong khung phần cứng thật (iPhone 7/8/X, A10-A11)
+ Fake Serial, Model, Board, UDID, ECID, IDFV, IDFA, carrier, battery, location.
+ Anti-jailbreak: hide path JB, clear P_TRACED va CS_DEBUGGED, chan DYLD_INSERT_LIBRARIES.
+ Config qua CFPreferences nen lockdownd/3uTools cung doc duoc.
