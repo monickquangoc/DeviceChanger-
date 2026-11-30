@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <!--
-  KHÔNG có key Filter => ElleKit/MobileSubstrate inject vào MỌI process:
-  SpringBoard, Preferences, lockdownd, usbmuxd, WebContent, Shopee/Bee, app thứ 3.
-  Đây là điều kiện để Settings > About, 3uTools (PC) và hook anti-JB có tác dụng.
-  Tweak tự guard bằng objc_getClass/class_getInstanceMethod + @try/@catch.
+  Không Filter => ElleKit load dylib vào mọi process.
+  AN TOÀN: %ctor của tweak tự lấy currentBundleID, đọc EnabledApps từ CFPreferences.
+  Không nằm trong danh sách => return ngay, chưa cài một hook nào.
+  Không hook file/stat/fopen/access, không sysctl, không csops => không thể gây loop.
 -->
 <dict/>
 </plist>

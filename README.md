@@ -1,92 +1,74 @@
-# DeviceChanger Pro 3.0 — rootless (iPhone 7, iOS 15.8, Dopamine 2 / ElleKit)
+# DeviceChanger Pro 5.0 — PER-APP, SAFE ONLY (palera1n rootless, iOS 15.8)
 
-Bản viết lại toàn bộ, tập trung vào 2 việc: **spoof đúng khung phần cứng thật** và **ẩn dấu vết jailbreak** đủ sâu để Shopee/Bee không bắt được.
+Bản 5.0 cắt bỏ **toàn bộ** anti-jailbreak và mọi hook file hệ thống.
+Không còn `stat`, `fopen`, `access`, `opendir`, `sysctl`, `csops`, `dlopen`, `getenv`,
+`_dyld_get_image_name`, không observer toàn cục, không `exit()` trong tweak.
+=> Không còn đường nào tạo vòng lặp đệ quy.
 
-## Vì sao bản 2.0 không qua Shopee
-
-- Fake iPhone 15 Pro Max (A17) trong khi máy là iPhone 7 (A10) → lệch chip, lệch core, lệch RAM.
-- Không ẩn đường dẫn JB (`/var/jb`, `/var/lib/dpkg`, Cydia...) → check path là dính.
-- Không ẩn `P_TRACED` / `CS_DEBUGGED` → check debug là dính.
-- Không ẩn `_dyld_get_image_name` → thấy `DCPTweak.dylib`, `ElleKit`, `Substrate`.
-
-## Bản 3.0 sửa gì
-
-### 1. Spoof trong khung phần cứng cho phép
-
-Chỉ các model sau, kèm board / số core / RAM / iOS đồng bộ:
-
-| Model | Tên | Board | Core | RAM | iOS |
-|-------|-----|-------|------|-----|-----|
-| iPhone9,1 | iPhone 7 | D10AP | 2 | 2GB | 15.8 |
-| iPhone9,3 | iPhone 7 Plus | D11AP | 2 | 3GB | 15.8 |
-| iPhone10,1 | iPhone 8 | D20AP | 6 | 2GB | 15.8 |
-| iPhone10,2 | iPhone 8 Plus | D21AP | 6 | 3GB | 15.8 |
-| iPhone10,3 | iPhone X | D22AP | 6 | 3GB | 15.8 |
-
-`sysctlbyname` trả đúng `hw.machine`, `hw.model`, `hw.ncpu`, `hw.memsize` theo model đã chọn → không còn mâu thuẫn "A17 mà 2 core".
-
-> Muốn **tuyệt đối không lệch phần cứng**: chọn `iPhone9,1` (đúng máy iPhone 7 thật, A10/2GB/2 core). Các model 8/X chỉ đổi model + RAM/core cho khớp, nhưng GPU/Metal device name vẫn là A10 — check cực sâu mới thấy.
-
-### 2. Anti-Jailbreak (bật/tắt bằng switch "Hide Jailbreak")
-
-Ẩn path (`stat`, `lstat`, `stat$INODE64`, `access`, `fopen`, `opendir`, `dlopen`, `NSFileManager fileExistsAtPath:`):
+## Luồng load (an toàn)
 
 ```
-/var/jb                     /var/lib/dpkg            /var/cache/apt
-/var/lib/apt                /etc/apt                 /var/lib/cydia
-/var/lib/sileo              /var/mobile/Library/Sileo
-/var/mobile/Library/Cydia   /Applications/Cydia.app  /Applications/Sileo.app
-/Applications/Zebra.app     /usr/sbin/sshd           /usr/bin/ssh
-/usr/bin/ssh-keygen         /bin/bash                /bin/sh
-/.installed_dopamine        /private/preboot         /Library/MobileSubstrate
-Substrate / substrate       ElleKit / ellekit        /usr/lib/libhooker
-/usr/lib/libsubstitute      /usr/lib/libellekit      TweakInject
-.jbroot                     devicechangerpro
+dylib load mọi process (DCPTweak.plist rỗng)
+        │
+        ▼
+%ctor:
+   currentBundleID = [[NSBundle mainBundle] bundleIdentifier]
+   - nil / rỗng                        -> return
+   - bắt đầu "com.apple."              -> return  (Settings, SpringBoard, Sileo? không)
+   - không có trong EnabledApps        -> return  (Sileo, TikTok, mọi app chưa bật)
+   - có trong EnabledApps              -> DCPInstallHooks()
 ```
 
-Anti-debug:
+App không nằm trong `EnabledApps` **không bị swizzle một method nào** — chỉ tốn
+một lần đọc CFPreferences rồi thoát.
 
-- `sysctl(KERN_PROC_PID)` → xóa cờ `P_TRACED`
-- `csops(CS_OPS_STATUS)` → xóa `CS_DEBUGGED` + `CS_GET_TASK_ALLOW`
-- `getenv("DYLD_INSERT_LIBRARIES" / "DYLD_FORCE_FLAT_NAMESPACE" / "JAILBREAK")` → NULL
-- `_dyld_get_image_name` → ẩn tên dylib có path JB
+## Hook (chỉ trong app được chọn)
 
-**Không hide trong chính tool của JB**: process có executable path bắt đầu `/var/jb`, `/private/preboot`, hoặc tên nằm trong allowlist (`DCPApp`, `dpkg`, `apt`, `sh`, `SpringBoard`, `Preferences`...) — tránh tự bắn chân (dpkg/sh không chạy được, icon không load).
+| Class / Symbol | Method | Nguồn fake |
+|---|---|---|
+| UIDevice | name | `name` |
+| UIDevice | model | `model` |
+| UIDevice | systemVersion | `version` |
+| UIDevice | identifierForVendor | `idfv` (UUID) |
+| UIDevice | batteryLevel | `battery` |
+| UIDevice | batteryState | `batteryState` |
+| ASIdentifierManager | advertisingIdentifier | `idfa` (UUID) |
+| CLLocationManager | location | `lat` / `lon` |
+| CTCarrier | carrierName | `carrier` |
+| MGCopyAnswer | `ProductType`, `ProductVersion`, `SerialNumber` | `model`, `version`, `serial` |
+| IORegistryEntryCreateCFProperty | `IOPlatformSerialNumber`, `IOPlatformUUID`, `target-type` | `serial`, `idfv`, `model` |
 
-### 3. App UI
+Không hook `sysctl`/`uname` — nên `hw.machine` vẫn là giá trị thật của máy.
+Muốn fake sâu hơn ở tầng sysctl thì phải thêm hook (rủi ro cao hơn) — bản này cố tình không làm.
 
-- `CFPreferencesSetAppValue` / `CFPreferencesAppSynchronize` (không `writeToFile`, không `system()`).
-- **Random All**: random trong 5 model trên + serial 12 ký tự + UDID 40 hex + ECID + IDFV/IDFA + carrier + lat/lon VN + battery.
-- **Wipe Shopee**: `posix_spawn` chạy `sh -c` xóa `Library/Caches`, `Library/Preferences`, `Documents`, `tmp` của `com.bee.ios` + `com.shopee.vn`.
-- **Backup**: `tar -czf /var/mobile/Documents/DCP-Backup-<timestamp>.tar.gz` (config + Documents của Shopee/Bee) cũng qua `posix_spawn`.
-- **Respring**: post Darwin notification.
+## App UI
 
-### 4. AppDelegate — API cho AutoTouch/Lua
+### Applications
+- Lấy danh sách qua `LSApplicationWorkspace allInstalledApplications` (objc runtime).
+- Chỉ hiện app thứ 3 (bỏ `com.apple.*` và chính DCPApp).
+- Mỗi dòng: icon + tên + bundle id + `UISwitch`.
+- Bật/tắt ghi ngay `EnabledApps` (`NSArray` bundle id) vào CFPreferences và `AppSynchronize`.
+- Nút **Clear** trên nav bar.
 
-App nghe Darwin notification `com.outcome.devicechanger.randomize`:
+### Spoof Profile
+- Model / Serial / IDFV hiện tại.
 
-```lua
--- AutoTouch / Lua
-notify_post("com.outcome.devicechanger.randomize")
-```
+### Actions
+- **Random All**: random model (iPhone 7 / 7 Plus / 8 / 8 Plus / X, iOS 15.8),
+  serial 12 ký tự, IDFV/IDFA UUID, carrier, lat/lon VN, battery.
+  Không đụng `EnabledApps`.
+- **Wipe Shopee**: `posix_spawn` `sh -c` xóa Caches/Preferences/Documents/tmp của `com.bee.ios` + `com.shopee.vn`.
+- **Backup**: `tar -czf /var/mobile/Documents/DCP-Backup-<timestamp>.tar.gz` (config + Documents Shopee/Bee).
+- **Respring**: post Darwin notification `com.outcome.devicechanger.respring`
+  **và** chạy `killall -9 SpringBoard` (cùng uid mobile) để respring thực sự chạy.
+  Không cần tweak observer toàn cục.
 
-App tự random + lưu + post `configchanged` (không tự respring; gọi thêm `notify_post("com.outcome.devicechanger.respring")` nếu muốn).
+## Áp dụng
 
-## Cấu trúc
+Tweak quyết định lúc process khởi động. Sau khi bật app / Random All:
 
-```
-DeviceChangerPro/
-├── Tweak.xm
-├── RootViewController.h/.m
-├── AppDelegate.h/.m
-├── main.m
-├── Info.plist
-├── DCPTweak.plist          # rỗng = inject mọi process
-├── Makefile
-├── control
-├── entitlements.plist      # platform-application + no-sandbox
-└── layout/DEBIAN/postinst  # uicache + respring + kill lockdownd
-```
+1. Kill app đó khỏi app switcher rồi mở lại, hoặc
+2. Bấm **Respring**.
 
 ## Build
 
@@ -97,49 +79,19 @@ cd DeviceChangerPro
 make clean && make package FINALPACKAGE=1
 ```
 
-Ra `packages/com.outcome.devicechangerpro_3.0.0_iphoneos-arm64.deb`.
+`packages/com.outcome.devicechangerpro_5.0.0_iphoneos-arm64.deb`
 
-## Cài & kiểm tra
+## Gỡ nếu có sự cố
+
+Giữ volume-up khi boot để vào safe mode (palera1n), rồi:
 
 ```sh
-scp packages/*.deb root@<iphone-ip>:/var/mobile/
-ssh root@<iphone-ip> "dpkg -i /var/mobile/com.outcome.devicechangerpro_3.0.0_iphoneos-arm64.deb"
+dpkg -r com.outcome.devicechangerpro
+killall -9 SpringBoard
 ```
 
-1. Mở app → chọn model (khuyến nghị iPhone9,1) → **Random All** → **Respring**
-2. Settings > About: Model Name / Serial đổi, không crash
-3. Shopee: mở app, check login/device info — nếu vẫn bị đánh dấu:
-   - Bấm **Wipe Shopee** rồi mở lại
-   - Kiểm tra `Hide Jailbreak` đang bật
-4. 3uTools: Serial/Model khớp (postinst đã kill lockdownd để respawn bản inject)
+## Giới hạn
 
-## Troubleshooting
-
-**App/Shopee crash ngay khi mở:** tắt `Hide Jailbreak` trong app; nếu vẫn crash, gỡ tweak:
-```sh
-dpkg -r com.outcome.devicechangerpro && killall -9 SpringBoard
-```
-
-**Wipe/Backup báo lỗi spawn:** app chưa được nhận entitlements `no-sandbox`. Kiểm tra:
-```sh
-ldid -e /var/jb/Applications/DCPApp.app/DCPApp
-```
-phải thấy `platform-application` + `com.apple.private.security.no-sandbox`.
-
-**Loader không inject (plist rỗng bị bỏ qua):** thay `DCPTweak.plist` bằng filter tường minh:
-```xml
-<key>Filter</key>
-<dict>
-  <key>Executables</key>
-  <array><string>lockdownd</string><string>usbmuxd</string></array>
-</dict>
-```
-(khi đó thêm `Bundles` cho app cần hook).
-
-**Shopee vẫn thấy JB:** kiểm tra theo thứ tự — `HideJB` bật chưa, process Shopee có bị allowlist nhầm không (xem `DCPExecutablePath`), và Shopee có dùng `kern.secure_kernel`/`csr_active_config` không (mấy key này chưa hook vì dễ vỡ hệ thống).
-
-## Giới hạn thật (nói trước cho khỏi bất ngờ)
-
-- Không fake được `hw.cputype` / Metal GPU name / iBoot info. Chọn `iPhone9,1` là khớp 100% phần cứng thật.
-- StoreKit/Apple ID risk: serial fake có thể làm lệch dữ liệu máy với tài khoản — đây là lý do nên dùng model gần nhất với máy thật.
-- Tweak inject mọi process → nếu có app/daemon không hợp, tắt `HideJB` hoặc gỡ deb bằng lệnh ở trên.
+- `hw.machine` (sysctl) vẫn thật vì không hook sysctl theo yêu cầu an toàn.
+- App muốn fake phải được bật trong danh sách **và** được khởi động lại.
+- iOS 15.8 / palera1n rootless; model giới hạn trong iPhone 7 / 8 / X.
