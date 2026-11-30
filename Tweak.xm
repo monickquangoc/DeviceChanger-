@@ -1,15 +1,6 @@
-﻿// Tweak.xm â€” DeviceChanger Pro 5.0 (PER-APP, SAFE ONLY)
-//
-// AN TOÃ€N:
-//   - %ctor cháº¡y trong má»i process (DCPTweak.plist khÃ´ng filter).
-//   - Viá»‡c Äáº¦U TIÃŠN: láº¥y currentBundleID, Ä‘á»c EnabledApps tá»« CFPreferences.
-//   - KhÃ´ng chá»©a currentBundleID  => return NGAY, chÆ°a cÃ i hook nÃ o.
-//   - KhÃ´ng hook file/stat/fopen/access/opendir, khÃ´ng sysctl, khÃ´ng csops,
-//     khÃ´ng dlopen, khÃ´ng getenv, khÃ´ng observer toÃ n cá»¥c, khÃ´ng exit().
-//
-// Hook duy nháº¥t (vÃ  chá»‰ trong app Ä‘Æ°á»£c chá»n):
-//   UIDevice, ASIdentifierManager, CLLocationManager, CTCarrier,
-//   MGCopyAnswer, IORegistryEntryCreateCFProperty.
+// Tweak.xm - DeviceChanger Pro 5.0 (PER-APP, SAFE ONLY)
+// Safe mode: Check current bundle ID first, if not in EnabledApps, return immediately.
+
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
@@ -29,9 +20,7 @@ extern void MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
 
 #define DCP_DOMAIN CFSTR("com.outcome.devicechangerpro")
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  CONFIG
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// CONFIG
 static NSDictionary *gConfig = nil;
 
 static NSArray *DCPEnabledBundleIDs(void) {
@@ -103,9 +92,7 @@ static CFTypeRef DCPRetainString(NSString *s) {
     return CFBridgingRetain([s copy]);
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  UIDevice
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// UIDevice
 static IMP orig_uid_name = NULL;
 static IMP orig_uid_model = NULL;
 static IMP orig_uid_systemVersion = NULL;
@@ -147,7 +134,6 @@ static float hk_uid_batteryLevel(id self, SEL _cmd) {
     return orig_uid_batteryLevel ? ((float (*)(id, SEL))orig_uid_batteryLevel)(self, _cmd) : -1.0f;
 }
 
-// Tráº£ vá» long = NSInteger/UIDeviceBatteryState (khÃ´ng cáº§n import UIKit)
 static long hk_uid_batteryState(id self, SEL _cmd) {
     if (DCPEnabled() && DCPHas(@"batteryState")) {
         return (long)[DCPConfig()[@"batteryState"] integerValue];
@@ -155,11 +141,8 @@ static long hk_uid_batteryState(id self, SEL _cmd) {
     return orig_uid_batteryState ? ((long (*)(id, SEL))orig_uid_batteryState)(self, _cmd) : 0;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  ASIdentifierManager
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ASIdentifierManager
 static IMP orig_idfa = NULL;
-
 static id hk_idfa(id self, SEL _cmd) {
     if (DCPEnabled()) {
         NSString *s = DCPStr(@"idfa");
@@ -171,11 +154,8 @@ static id hk_idfa(id self, SEL _cmd) {
     return orig_idfa ? ((id (*)(id, SEL))orig_idfa)(self, _cmd) : nil;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  CLLocationManager
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// CLLocationManager
 static IMP orig_loc_location = NULL;
-
 static id hk_loc_location(id self, SEL _cmd) {
     if (DCPEnabled() && DCPHas(@"lat") && DCPHas(@"lon")) {
         Class cls = objc_getClass("CLLocation");
@@ -191,23 +171,17 @@ static id hk_loc_location(id self, SEL _cmd) {
     return orig_loc_location ? ((id (*)(id, SEL))orig_loc_location)(self, _cmd) : nil;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  CTCarrier
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// CTCarrier
 static IMP orig_carrier_name = NULL;
-
 static NSString *hk_carrier_name(id self, SEL _cmd) {
     NSString *v = (DCPEnabled() ? DCPStr(@"carrier") : nil);
     if (v.length) return v;
     return orig_carrier_name ? ((NSString *(*)(id, SEL))orig_carrier_name)(self, _cmd) : nil;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  MGCopyAnswer
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// MGCopyAnswer
 typedef CFTypeRef (*DCPMG_fn)(CFStringRef);
 static DCPMG_fn orig_MGCopyAnswer = NULL;
-
 static CFTypeRef hk_MGCopyAnswer(CFStringRef key) {
     if (key && DCPEnabled()) {
         NSString *k = (__bridge NSString *)key;
@@ -220,12 +194,9 @@ static CFTypeRef hk_MGCopyAnswer(CFStringRef key) {
     return orig_MGCopyAnswer ? orig_MGCopyAnswer(key) : NULL;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  IOKit
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// IOKit
 typedef CFTypeRef (*DCPIOReg_fn)(uint32_t, CFStringRef, CFAllocatorRef, uint32_t);
 static DCPIOReg_fn orig_IOReg = NULL;
-
 static CFTypeRef hk_IOReg(uint32_t entry, CFStringRef key, CFAllocatorRef alloc, uint32_t options) {
     if (key && DCPEnabled()) {
         NSString *k = (__bridge NSString *)key;
@@ -243,9 +214,7 @@ static CFTypeRef hk_IOReg(uint32_t entry, CFStringRef key, CFAllocatorRef alloc,
     return orig_IOReg ? orig_IOReg(entry, key, alloc, options) : NULL;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  INSTALL
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// INSTALL
 static void DCPHookClass(const char *clsName, const char *selName, IMP imp, IMP *orig) {
     Class cls = objc_getClass(clsName);
     if (!cls) return;
@@ -278,35 +247,27 @@ static void DCPInstallHooks(void) {
     DCPHookClass("UIDevice", "batteryState",        (IMP)hk_uid_batteryState,   &orig_uid_batteryState);
 
     DCPHookClass("ASIdentifierManager", "advertisingIdentifier", (IMP)hk_idfa, &orig_idfa);
-
     DCPHookClass("CLLocationManager", "location", (IMP)hk_loc_location, &orig_loc_location);
-
     DCPHookClass("CTCarrier", "carrierName", (IMP)hk_carrier_name, &orig_carrier_name);
 
     DCPHookSymbol("MGCopyAnswer", (void *)hk_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
     DCPHookSymbol("IORegistryEntryCreateCFProperty", (void *)hk_IOReg, (void **)&orig_IOReg);
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//  ENTRY POINT â€” gate TRÆ¯á»šC Má»ŒI THá»¨
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ENTRY POINT - GATE
 %ctor {
     @try {
         NSString *currentBundleID = [[NSBundle mainBundle] bundleIdentifier];
         if (!currentBundleID || currentBundleID.length == 0) return;
 
-        // App há»‡ thá»‘ng Apple: khÃ´ng bao giá» Ä‘á»¥ng.
         if ([currentBundleID hasPrefix:@"com.apple."]) return;
 
-        // KhÃ´ng cÃ³ trong danh sÃ¡ch chá»n: thoÃ¡t ngay, chÆ°a cÃ i hook nÃ o.
         NSArray *enabledApps = DCPEnabledBundleIDs();
         if (![enabledApps containsObject:currentBundleID]) return;
 
-        // App Ä‘Æ°á»£c chá»n.
         gConfig = DCPLoadConfig();
         DCPInstallHooks();
     } @catch (NSException *e) {
         (void)e;
     }
 }
-
