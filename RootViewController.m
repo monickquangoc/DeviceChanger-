@@ -240,7 +240,7 @@ static int DCPRunShell(NSString *script) {
 - (void)wipeShopeeData {
     NSString *script =
     @"for d in /var/mobile/Containers/Data/Application/*/; do "
-    @"if grep -qE 'com\.bee\.ios|com\.shopee\.vn' \"$d.com.apple.mobile_container_manager.metadata.plist\" 2>/dev/null; then "
+    @"if grep -qE 'com\\.bee\\.ios|com\\.shopee\\.vn' \"$d.com.apple.mobile_container_manager.metadata.plist\" 2>/dev/null; then "
     @"rm -rf \"$d/Library/Caches/\"* \"$d/Library/Preferences/\"* \"$d/Documents/\"* \"$d/tmp/\"*; "
     @"fi; done";
 
