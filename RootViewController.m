@@ -10,6 +10,7 @@
 #import <sys/wait.h>
 #import <fcntl.h>
 #import <unistd.h>
+#import <dispatch/dispatch.h>
 
 extern char **environ;
 
@@ -239,7 +240,7 @@ static int DCPRunShell(NSString *script) {
 - (void)wipeShopeeData {
     NSString *script =
     @"for d in /var/mobile/Containers/Data/Application/*/; do "
-    @"if grep -qE 'com\\.bee\\.ios|com\\.shopee\\.vn' \"$d.com.apple.mobile_container_manager.metadata.plist\" 2>/dev/null; then "
+    @"if grep -qE 'com\.bee\.ios|com\.shopee\.vn' \"$d.com.apple.mobile_container_manager.metadata.plist\" 2>/dev/null; then "
     @"rm -rf \"$d/Library/Caches/\"* \"$d/Library/Preferences/\"* \"$d/Documents/\"* \"$d/tmp/\"*; "
     @"fi; done";
 
@@ -250,9 +251,29 @@ static int DCPRunShell(NSString *script) {
     SecItemDelete((__bridge CFDictionaryRef)q1);
     SecItemDelete((__bridge CFDictionaryRef)q2);
 
+    DCPSet(@"KeychainWipe", @YES);
+    DCPSync();
+
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.outcome.devicechanger.wipe"),
+                                         NULL, NULL, true);
+
+    usleep(1500000);
+
+    CFPropertyListRef lw = CFPreferencesCopyValue(CFSTR("LastWipe"), DCPDomainRef,
+                                                   CFSTR("mobile"), kCFPreferencesAnyHost);
+    NSString *daemonReport = lw ? CFBridgingRelease(lw) : @"no response";
+
     [self showResult:@"Wipe Shopee"
-             message:(status == 0 ? @"Shell done. Keychain cleared. Relaunch Shopee/Bee."
-                                  : @"Failed to spawn shell (check no-sandbox entitlement).")];
+             message:[NSString stringWithFormat:@"App shell: %@\nRoot daemon: %@\nKeychain: queued for next Shopee launch.",
+                      status == 0 ? @"OK" : @"FAIL", daemonReport]];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        DCPRunShell(@"/var/jb/usr/bin/killall -9 Preferences 2>/dev/null; "
+                     "/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null; "
+                     "/var/jb/usr/bin/sbreload 2>/dev/null");
+    });
 }
 
 - (void)backupData {

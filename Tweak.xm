@@ -1,9 +1,9 @@
-// Tweak.xm - DeviceChanger Pro 7.1
-// Filter: com.bee.ios, com.shopee.vn, com.apple.Preferences
+// Tweak.xm - DeviceChanger Pro 7.2
+// Filter: Shopee, Bee, Settings + lockdownd/usbmuxd (for AIDA64 over USB).
 //
-// Settings (com.apple.Preferences): ONLY MGCopyAnswer is hooked.
-// Shopee/Bee: full spoof + JB path hiding + WebView JS.
-// No pending-wipe, no auto respring.
+// Settings: ONLY MGCopyAnswer (no file/stat/sysctl hooks -> no crash).
+// Daemons (lockdownd, usbmuxd): MGCopyAnswer + IOKit + sysctl only.
+// Shopee/Bee: full spoof + JB hiding + WebView + in-process wipe/keychain.
 
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -17,15 +17,19 @@
 #import <stdlib.h>
 #import <unistd.h>
 #import <errno.h>
+#import <spawn.h>
+#import <sys/wait.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
 
 #define DCP_DOMAIN CFSTR("com.outcome.devicechangerpro")
 #define DCP_NOTIFY_RESP CFSTR("com.outcome.devicechanger.respring")
+#define DCP_NOTIFY_WIPE CFSTR("com.outcome.devicechanger.wipe")
 #define DCP_BUILD "19H370"
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 extern "C" void MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
+extern char **environ;
 
 static NSDictionary *gCfg = nil;
 static BOOL gInPathHook = NO;
@@ -40,7 +44,7 @@ static NSDictionary *DCPLoadCfg(void) {
     NSArray *keys = @[@"Enabled", @"model", @"name", @"productname", @"version", @"serial",
                       @"udid", @"ecid", @"board", @"ncpu", @"memsize", @"idfv", @"idfa",
                       @"carrier", @"lat", @"lon", @"battery", @"batteryState",
-                      @"btmac", @"wifimac"];
+                      @"btmac", @"wifimac", @"KeychainWipe"];
     for (NSString *k in keys) {
         CFPropertyListRef v = CFPreferencesCopyValue((__bridge CFStringRef)k,
                                                      DCP_DOMAIN,
@@ -289,6 +293,25 @@ static CFTypeRef hk_MGCopyAnswer(CFStringRef key) {
     return orig_MG ? orig_MG(key) : NULL;
 }
 
+
+typedef CFStringRef (*MGGetString_t)(CFStringRef);
+static MGGetString_t orig_MGGetString = NULL;
+
+static CFStringRef hk_MGGetString(CFStringRef key) {
+    @try {
+        if (key && DCPEnabled()) {
+            NSString *k = (__bridge NSString *)key;
+            NSString *v = nil;
+            if ([k isEqualToString:@"SerialNumber"])                v = DCPStr(@"serial");
+            else if ([k isEqualToString:@"ProductType"])            v = DCPStr(@"model");
+            else if ([k isEqualToString:@"ProductVersion"])         v = DCPStr(@"version");
+            else if ([k isEqualToString:@"UserAssignedDeviceName"]) v = DCPStr(@"name");
+            if (v.length) return (CFStringRef)DCPRetainString(v);
+        }
+    } @catch (NSException *e) { (void)e; }
+    return orig_MGGetString ? orig_MGGetString(key) : NULL;
+}
+
 static CFTypeRef hk_IOReg(uint32_t entry, CFStringRef key, CFAllocatorRef alloc, uint32_t options) {
     @try {
         if (key && DCPEnabled()) {
@@ -312,7 +335,7 @@ static CFTypeRef hk_IOReg(uint32_t entry, CFStringRef key, CFAllocatorRef alloc,
 }
 
 // ---------------------------------------------
-//  ObjC hooks (manual, so per-app install is possible)
+//  ObjC hooks
 // ---------------------------------------------
 static IMP orig_uid_name, orig_uid_model, orig_uid_sysver, orig_uid_idfv,
            orig_uid_batt, orig_uid_battstate;
@@ -455,20 +478,36 @@ static void DCPHookClass(const char *clsName, const char *selName, IMP imp, IMP 
 }
 
 static void DCPHookMG(void) {
+    void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+
     void *mg = dlsym(RTLD_DEFAULT, "MGCopyAnswer");
-    if (!mg) {
-        void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
-        if (h) mg = dlsym(h, "MGCopyAnswer");
-    }
+    if (!mg && h) mg = dlsym(h, "MGCopyAnswer");
     if (mg) MSHookFunction(mg, (void *)hk_MGCopyAnswer, (void **)&orig_MG);
+
+    void *gs = dlsym(RTLD_DEFAULT, "MGGetStringAnswer");
+    if (!gs && h) gs = dlsym(h, "MGGetStringAnswer");
+    if (gs) MSHookFunction(gs, (void *)hk_MGGetString, (void **)&orig_MGGetString);
 }
 
-static void DCPHookSymbols(void) {
+static void DCPHookIOKit(void) {
+    void *io = dlsym(RTLD_DEFAULT, "IORegistryEntryCreateCFProperty");
+    if (!io) {
+        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+        if (h) io = dlsym(h, "IORegistryEntryCreateCFProperty");
+    }
+    if (io) MSHookFunction(io, (void *)hk_IOReg, (void **)&orig_IOReg);
+}
+
+static void DCPHookSysctl(void) {
     void *s;
     s = dlsym(RTLD_DEFAULT, "sysctlbyname");
     if (s) MSHookFunction(s, (void *)hk_sysctlbyname, (void **)&orig_sysctlbyname);
     s = dlsym(RTLD_DEFAULT, "sysctl");
     if (s) MSHookFunction(s, (void *)hk_sysctl, (void **)&orig_sysctl);
+}
+
+static void DCPHookPaths(void) {
+    void *s;
     s = dlsym(RTLD_DEFAULT, "stat");
     if (s) MSHookFunction(s, (void *)hk_stat, (void **)&orig_stat);
     s = dlsym(RTLD_DEFAULT, "stat$INODE64");
@@ -481,13 +520,63 @@ static void DCPHookSymbols(void) {
     if (s) MSHookFunction(s, (void *)hk_access, (void **)&orig_access);
     s = dlsym(RTLD_DEFAULT, "fopen");
     if (s) MSHookFunction(s, (void *)hk_fopen, (void **)&orig_fopen);
+}
 
-    void *io = dlsym(RTLD_DEFAULT, "IORegistryEntryCreateCFProperty");
-    if (!io) {
-        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-        if (h) io = dlsym(h, "IORegistryEntryCreateCFProperty");
+static void DCPHookObjC(void) {
+    DCPHookClass("UIDevice", "name",                (IMP)hk_uid_name,      &orig_uid_name);
+    DCPHookClass("UIDevice", "model",               (IMP)hk_uid_model,     &orig_uid_model);
+    DCPHookClass("UIDevice", "systemVersion",       (IMP)hk_uid_sysver,    &orig_uid_sysver);
+    DCPHookClass("UIDevice", "identifierForVendor", (IMP)hk_uid_idfv,      &orig_uid_idfv);
+    DCPHookClass("UIDevice", "batteryLevel",        (IMP)hk_uid_batt,      &orig_uid_batt);
+    DCPHookClass("UIDevice", "batteryState",        (IMP)hk_uid_battstate, &orig_uid_battstate);
+    DCPHookClass("ASIdentifierManager", "advertisingIdentifier", (IMP)hk_idfa, &orig_idfa);
+    DCPHookClass("CLLocationManager", "location",   (IMP)hk_loc_location,  &orig_loc_location);
+    DCPHookClass("CTCarrier", "carrierName",        (IMP)hk_carrier_name,  &orig_carrier_name);
+    DCPHookClass("NSFileManager", "fileExistsAtPath:", (IMP)hk_fm_exists, &orig_fm_exists);
+    DCPHookClass("NSFileManager", "fileExistsAtPath:isDirectory:", (IMP)hk_fm_exists_dir, &orig_fm_exists_dir);
+    DCPHookClass("WKWebView", "initWithFrame:configuration:", (IMP)hk_webview_init, &orig_webview_init);
+}
+
+// ---------------------------------------------
+//  WIPE
+// ---------------------------------------------
+static void DCPWipeAppInProcess(void) {
+    @try {
+        NSString *home = NSHomeDirectory();
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray *subs = @[@"Library/Caches", @"Library/Preferences", @"Library/WebKit",
+                          @"Library/HTTPStorages", @"Library/Cookies",
+                          @"Library/Saved Application State", @"Documents", @"tmp"];
+        for (NSString *sub in subs) {
+            NSString *dir = [home stringByAppendingPathComponent:sub];
+            NSArray *items = [fm contentsOfDirectoryAtPath:dir error:NULL];
+            for (NSString *item in items) {
+                [fm removeItemAtPath:[dir stringByAppendingPathComponent:item] error:NULL];
+            }
+        }
+        NSDictionary *q1 = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword};
+        NSDictionary *q2 = @{(__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword};
+        SecItemDelete((__bridge CFDictionaryRef)q1);
+        SecItemDelete((__bridge CFDictionaryRef)q2);
+    } @catch (NSException *e) { (void)e; }
+}
+
+static void DCPWipeContainersAsRoot(void) {
+    const char *script =
+        "for d in /var/mobile/Containers/Data/Application/*/; do "
+        "if grep -qE 'com\\.bee\\.ios|com\\.shopee\\.vn' \"$d.com.apple.mobile_container_manager.metadata.plist\" 2>/dev/null; then "
+        "rm -rf \"$d/Library/Caches/\"* \"$d/Library/Preferences/\"* \"$d/Documents/\"* \"$d/tmp/\"*; "
+        "fi; done";
+
+    const char *sh = "/var/jb/usr/bin/sh";
+    if (access(sh, X_OK) != 0) sh = "/bin/sh";
+
+    char *argv[] = { (char *)sh, (char *)"-c", (char *)script, NULL };
+    pid_t pid = 0;
+    if (posix_spawn(&pid, sh, NULL, NULL, argv, environ) == 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
     }
-    if (io) MSHookFunction(io, (void *)hk_IOReg, (void **)&orig_IOReg);
 }
 
 // ---------------------------------------------
@@ -498,6 +587,25 @@ static void DCPOnRespring(CFNotificationCenterRef c, void *o, CFStringRef n,
     DCPReloadCfg();
 }
 
+static void DCPOnWipe(CFNotificationCenterRef c, void *o, CFStringRef n,
+                      const void *obj, CFDictionaryRef u) {
+    @try {
+        DCPReloadCfg();
+        NSString *name = [[NSProcessInfo processInfo] processName];
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+
+        if ([name isEqualToString:@"lockdownd"] || [name isEqualToString:@"usbmuxd"]) {
+            DCPWipeContainersAsRoot();
+            return;
+        }
+        if ([bid isEqualToString:@"com.bee.ios"] || [bid isEqualToString:@"com.shopee.vn"]) {
+            DCPWipeAppInProcess();
+            sleep(1);
+            exit(0);
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
 // ---------------------------------------------
 //  ENTRY
 // ---------------------------------------------
@@ -505,37 +613,48 @@ static void DCPOnRespring(CFNotificationCenterRef c, void *o, CFStringRef n,
     @try {
         DCPReloadCfg();
 
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-                                        DCPOnRespring, DCP_NOTIFY_RESP, NULL,
+        CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
+        CFNotificationCenterAddObserver(center, NULL, DCPOnRespring, DCP_NOTIFY_RESP, NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(center, NULL, DCPOnWipe, DCP_NOTIFY_WIPE, NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
 
-        // Settings: ONLY MGCopyAnswer. Nothing else. No path hooks, no sysctl hooks.
-        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+        NSString *name = [[NSProcessInfo processInfo] processName];
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+
+        // lockdownd / usbmuxd: for AIDA64 over USB. Symbols only, no ObjC/file hooks.
+        if ([name isEqualToString:@"lockdownd"] || [name isEqualToString:@"usbmuxd"]) {
             DCPHookMG();
+            DCPHookIOKit();
+            DCPHookSysctl();
             return;
         }
 
-        // Shopee / Bee: full spoof + JB hiding + WebView.
-        DCPHookMG();
-        DCPHookSymbols();
+        // Settings: MGCopyAnswer only. No file/stat/sysctl hooks -> no crash.
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            DCPHookMG();
+            DCPHookIOKit();
+            return;
+        }
 
-        DCPHookClass("UIDevice", "name",                (IMP)hk_uid_name,      &orig_uid_name);
-        DCPHookClass("UIDevice", "model",               (IMP)hk_uid_model,     &orig_uid_model);
-        DCPHookClass("UIDevice", "systemVersion",       (IMP)hk_uid_sysver,    &orig_uid_sysver);
-        DCPHookClass("UIDevice", "identifierForVendor", (IMP)hk_uid_idfv,      &orig_uid_idfv);
-        DCPHookClass("UIDevice", "batteryLevel",        (IMP)hk_uid_batt,      &orig_uid_batt);
-        DCPHookClass("UIDevice", "batteryState",        (IMP)hk_uid_battstate, &orig_uid_battstate);
+        // Shopee / Bee: full.
+        if ([bid isEqualToString:@"com.bee.ios"] || [bid isEqualToString:@"com.shopee.vn"]) {
+            DCPHookMG();
+            DCPHookIOKit();
+            DCPHookSysctl();
+            DCPHookPaths();
+            DCPHookObjC();
 
-        DCPHookClass("ASIdentifierManager", "advertisingIdentifier", (IMP)hk_idfa, &orig_idfa);
-        DCPHookClass("CLLocationManager", "location", (IMP)hk_loc_location, &orig_loc_location);
-        DCPHookClass("CTCarrier", "carrierName", (IMP)hk_carrier_name, &orig_carrier_name);
-
-        DCPHookClass("NSFileManager", "fileExistsAtPath:", (IMP)hk_fm_exists, &orig_fm_exists);
-        DCPHookClass("NSFileManager", "fileExistsAtPath:isDirectory:", (IMP)hk_fm_exists_dir, &orig_fm_exists_dir);
-
-        DCPHookClass("WKWebView", "initWithFrame:configuration:", (IMP)hk_webview_init, &orig_webview_init);
+            if (gCfg[@"KeychainWipe"]) {
+                NSDictionary *kq1 = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword};
+                NSDictionary *kq2 = @{(__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword};
+                SecItemDelete((__bridge CFDictionaryRef)kq1);
+                SecItemDelete((__bridge CFDictionaryRef)kq2);
+                CFPreferencesSetAppValue(CFSTR("KeychainWipe"), NULL, DCP_DOMAIN);
+                CFPreferencesAppSynchronize(DCP_DOMAIN);
+            }
+            return;
+        }
     } @catch (NSException *e) {
         (void)e;
     }
