@@ -4,7 +4,7 @@
 
 @property (nonatomic, strong) UIWindow *window;
 
-// Được gọi khi nhận Darwin notification com.outcome.devicechanger.randomize
+// Called when Darwin notification com.outcome.devicechanger.randomize is received
 - (void)handleRandomizeNotification;
 
 @end

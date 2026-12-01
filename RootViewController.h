@@ -2,7 +2,7 @@
 
 @interface RootViewController : UITableViewController
 
-// Dùng cho AppDelegate (Darwin notification từ AutoTouch/Lua)
+// Used by AppDelegate (Darwin notification from AutoTouch/Lua)
 - (void)randomizeAll;
 
 @end

@@ -1,12 +1,11 @@
 Package: com.outcome.devicechangerpro
 Name: DeviceChanger Pro
-Version: 5.0.0
+Version: 6.0.0
 Maintainer: outcome
 Author: outcome
 Section: Tweaks
 Architecture: iphoneos-arm64
 Depends: ellekit, mobilesubstrate, firmware (>= 15.0)
-Description: Per-app device spoofer (iPhone 7/8/X, iOS 15.x, rootless)
- Fake UIDevice info, IDFA/IDFV, carrier, battery, location via CFPreferences.
- Chi hook khi app nam trong danh sach EnabledApps; app khac khong bi dung toi.
- Khong hook file/stat/sysctl, khong anti-jailbreak.
+Description: Per-app device spoofer for iOS 15.x (rootless)
+ Fake UIDevice, IDFA, IDFV, carrier, battery, location via CFPreferences.
+ Loads only into com.bee.ios, com.shopee.vn and com.apple.Preferences.

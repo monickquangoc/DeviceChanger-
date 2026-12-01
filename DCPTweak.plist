@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!--
-  Không Filter => ElleKit load dylib vào mọi process.
-  AN TOÀN: %ctor của tweak tự lấy currentBundleID, đọc EnabledApps từ CFPreferences.
-  Không nằm trong danh sách => return ngay, chưa cài một hook nào.
-  Không hook file/stat/fopen/access, không sysctl, không csops => không thể gây loop.
--->
-<dict/>
+<dict>
+    <key>Filter</key>
+    <dict>
+        <key>Bundles</key>
+        <array>
+            <string>com.bee.ios</string>
+            <string>com.shopee.vn</string>
+            <string>com.apple.Preferences</string>
+        </array>
+    </dict>
+</dict>
 </plist>

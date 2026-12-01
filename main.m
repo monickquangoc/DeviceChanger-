@@ -1,4 +1,4 @@
-// main.m — entry point DCPApp
+// main.m - entry point for DCPApp
 
 #import <UIKit/UIKit.h>
 #import "AppDelegate.h"

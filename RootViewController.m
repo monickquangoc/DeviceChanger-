@@ -1,15 +1,10 @@
-// RootViewController.m — DeviceChanger Pro 5.0 (PER-APP, SAFE ONLY)
-//
-// Không anti-JB, không hook file hệ thống.
-// - Danh sách app: LSApplicationWorkspace (qua objc runtime).
-// - Switch mỗi app: ghi EnabledApps vào CFPreferences.
-// - Random All / Wipe Shopee / Backup / Respring.
-// - Config chỉ lưu qua CFPreferences (không writeToFile, không system()).
+// RootViewController.m - DeviceChanger Pro 6.1
+// Hardcoded target list (matches DCPTweak.plist filter): Shopee, Shopee VN, Settings.
+// No LSApplicationWorkspace, no private icon API. No system(), no writeToFile for config.
 
 #import "RootViewController.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <spawn.h>
 #import <sys/wait.h>
 #import <fcntl.h>
@@ -26,9 +21,9 @@ static const NSInteger DCPActionsSection = 2;
 
 static char kDCPBundleIDKey;
 
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 //  CFPreferences
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 static id DCPGet(NSString *key) {
     CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key, DCPDomainRef);
     return v ? CFBridgingRelease(v) : nil;
@@ -45,21 +40,16 @@ static void DCPSync(void) {
     CFPreferencesAppSynchronize(DCPDomainRef);
 }
 
-static void DCPPostDarwin(NSString *name) {
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         (__bridge CFStringRef)name, NULL, NULL, true);
-}
-
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 //  posix_spawn
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 static int DCPRunShell(NSString *script) {
-    NSString *shPath = @"/var/jb/usr/bin/sh";
-    if (access([shPath UTF8String], X_OK) != 0) shPath = @"/bin/sh";
+    NSString *sh = @"/var/jb/usr/bin/sh";
+    if (access([sh UTF8String], X_OK) != 0) sh = @"/bin/sh";
 
-    const char *sh = [shPath UTF8String];
+    const char *shPath = [sh UTF8String];
     const char *cmd = [script UTF8String];
-    char *argv[] = { (char *)sh, (char *)"-c", (char *)cmd, NULL };
+    char *argv[] = { (char *)shPath, (char *)"-c", (char *)cmd, NULL };
 
     pid_t pid = 0;
     posix_spawn_file_actions_t actions;
@@ -67,7 +57,7 @@ static int DCPRunShell(NSString *script) {
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
 
-    int rc = posix_spawn(&pid, sh, &actions, NULL, argv, environ);
+    int rc = posix_spawn(&pid, shPath, &actions, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&actions);
     if (rc != 0) return -1;
 
@@ -76,70 +66,9 @@ static int DCPRunShell(NSString *script) {
     return status;
 }
 
-// ─────────────────────────────────────────────────────────────
-//  App list
-// ─────────────────────────────────────────────────────────────
-static NSArray<NSDictionary *> *DCPInstalledApps(void) {
-    NSMutableArray *apps = [NSMutableArray array];
-    @try {
-        Class wsCls = objc_getClass("LSApplicationWorkspace");
-        if (!wsCls) return apps;
-
-        id ws = ((id (*)(id, SEL))objc_msgSend)((id)wsCls, sel_registerName("defaultWorkspace"));
-        if (!ws) return apps;
-
-        SEL selAll = sel_registerName("allInstalledApplications");
-        if (!((BOOL (*)(id, SEL, SEL))objc_msgSend)(ws, sel_registerName("respondsToSelector:"), selAll)) return apps;
-
-        NSArray *proxies = ((id (*)(id, SEL))objc_msgSend)(ws, selAll);
-        if (![proxies isKindOfClass:[NSArray class]]) return apps;
-
-        for (id proxy in proxies) {
-            @try {
-                NSString *bid = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("bundleIdentifier"));
-                if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
-                if ([bid hasPrefix:@"com.apple."]) continue;
-                if ([bid isEqualToString:@"com.outcome.devicechangerpro"]) continue;
-
-                NSString *name = nil;
-                SEL selName = sel_registerName("localizedName");
-                if (((BOOL (*)(id, SEL, SEL))objc_msgSend)(proxy, sel_registerName("respondsToSelector:"), selName)) {
-                    name = ((id (*)(id, SEL))objc_msgSend)(proxy, selName);
-                }
-                if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
-
-                [apps addObject:@{@"bid": bid, @"name": name}];
-            } @catch (NSException *e) {
-                (void)e;
-            }
-        }
-    } @catch (NSException *e) {
-        (void)e;
-    }
-
-    return [apps sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
-    }];
-}
-
-static UIImage *DCPIconForBundle(NSString *bid) {
-    @try {
-        UIApplication *app = [UIApplication sharedApplication];
-        SEL sel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-        if ([app respondsToSelector:sel]) {
-            CGFloat scale = [UIScreen mainScreen].scale;
-            UIImage *img = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)(app, sel, bid, 0, scale);
-            if (img) return img;
-        }
-    } @catch (NSException *e) {
-        (void)e;
-    }
-    return nil;
-}
-
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 //  UI
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 @interface RootViewController ()
 @property (nonatomic, strong) NSMutableDictionary *cfg;
 @property (nonatomic, strong) NSMutableSet<NSString *> *enabledApps;
@@ -147,6 +76,18 @@ static UIImage *DCPIconForBundle(NSString *bid) {
 @end
 
 @implementation RootViewController
+
+- (NSArray<NSDictionary *> *)targetApps {
+    static NSArray<NSDictionary *> *apps = nil;
+    if (!apps) {
+        apps = @[
+            @{@"bid": @"com.bee.ios",           @"name": @"Shopee"},
+            @{@"bid": @"com.shopee.vn",         @"name": @"Shopee VN"},
+            @{@"bid": @"com.apple.Preferences", @"name": @"Settings"},
+        ];
+    }
+    return apps;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -164,15 +105,14 @@ static UIImage *DCPIconForBundle(NSString *bid) {
     [self seedDefaultsIfNeeded];
     [self saveAll];
 
-    self.apps = DCPInstalledApps();
+    self.apps = [self targetApps];
     [self.tableView reloadData];
 }
 
 - (void)loadConfig {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    NSArray<NSString *> *keys = @[@"Enabled", @"model", @"name", @"version", @"serial",
-                                  @"idfv", @"idfa", @"carrier", @"lat", @"lon",
-                                  @"battery", @"batteryState"];
+    NSArray<NSString *> *keys = @[@"model", @"name", @"version", @"serial", @"idfv", @"idfa",
+                                  @"carrier", @"lat", @"lon", @"battery", @"batteryState"];
     for (NSString *key in keys) {
         id v = DCPGet(key);
         if (v) d[key] = v;
@@ -187,7 +127,6 @@ static UIImage *DCPIconForBundle(NSString *bid) {
 }
 
 - (void)seedDefaultsIfNeeded {
-    if (!self.cfg[@"Enabled"]) self.cfg[@"Enabled"] = @YES;
     if (!self.cfg[@"model"]) [self randomizeAllValues];
 }
 
@@ -209,23 +148,9 @@ static UIImage *DCPIconForBundle(NSString *bid) {
     [self.tableView reloadData];
 }
 
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 //  Random
-// ─────────────────────────────────────────────────────────────
-- (NSArray<NSDictionary *> *)supportedModels {
-    static NSArray<NSDictionary *> *models = nil;
-    if (!models) {
-        models = @[
-            @{@"model": @"iPhone9,1",  @"name": @"iPhone 7",      @"version": @"15.8"},
-            @{@"model": @"iPhone9,3",  @"name": @"iPhone 7 Plus", @"version": @"15.8"},
-            @{@"model": @"iPhone10,1", @"name": @"iPhone 8",      @"version": @"15.8"},
-            @{@"model": @"iPhone10,2", @"name": @"iPhone 8 Plus", @"version": @"15.8"},
-            @{@"model": @"iPhone10,3", @"name": @"iPhone X",      @"version": @"15.8"},
-        ];
-    }
-    return models;
-}
-
+// ---------------------------------------------
 - (NSString *)randomSerial {
     static NSString *alphabet = @"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     NSMutableString *s = [NSMutableString stringWithCapacity:12];
@@ -242,19 +167,20 @@ static UIImage *DCPIconForBundle(NSString *bid) {
 }
 
 - (void)randomizeAllValues {
-    NSArray *models = [self supportedModels];
-    NSDictionary *entry = models[arc4random_uniform((uint32_t)models.count)];
+    NSArray *models = @[@"iPhone9,1", @"iPhone9,3", @"iPhone10,1", @"iPhone10,3"];
+    NSArray *names  = @[@"iPhone 7", @"iPhone 7 Plus", @"iPhone 8", @"iPhone X"];
 
-    self.cfg[@"Enabled"] = @YES;
-    self.cfg[@"model"]   = entry[@"model"];
-    self.cfg[@"name"]    = entry[@"name"];
-    self.cfg[@"version"] = entry[@"version"];
+    uint32_t idx = arc4random_uniform((uint32_t)models.count);
+
+    self.cfg[@"model"]   = models[idx];
+    self.cfg[@"name"]    = names[idx];
+    self.cfg[@"version"] = @"15.8";
     self.cfg[@"serial"]  = [self randomSerial];
     self.cfg[@"idfv"]    = [[NSUUID UUID] UUIDString];
     self.cfg[@"idfa"]    = [[NSUUID UUID] UUIDString];
     self.cfg[@"carrier"] = [self randomCarrier];
 
-    // VN bounding box
+    // Vietnam bounding box
     double lat = 8.0 + ((double)arc4random_uniform(100000) / 100000.0) * 14.0;
     double lon = 102.0 + ((double)arc4random_uniform(100000) / 100000.0) * 7.0;
     self.cfg[@"lat"] = @(lat);
@@ -272,9 +198,9 @@ static UIImage *DCPIconForBundle(NSString *bid) {
                       (unsigned long)self.enabledApps.count]];
 }
 
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 //  Wipe / Backup / Respring
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 - (void)wipeShopeeData {
     NSString *script =
     @"for d in /var/mobile/Containers/Data/Application/*/; do "
@@ -315,13 +241,12 @@ static UIImage *DCPIconForBundle(NSString *bid) {
     [self saveAll];
     [self saveEnabledApps];
 
-    // Gửi notification theo đúng API, đồng thời killall SpringBoard cùng uid mobile
-    // để respring thực sự chạy mà không cần tweak observer toàn cục.
-    DCPPostDarwin(DCPNotifyRespring);
-    DCPRunShell(@"/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null || "
-                 "killall -9 SpringBoard 2>/dev/null || "
-                 "/var/jb/usr/bin/sbreload 2>/dev/null || true");
-    [self showResult:@"Respring" message:@"SpringBoard sẽ khởi động lại."];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)DCPNotifyRespring,
+                                         NULL, NULL, true);
+
+    DCPRunShell(@"/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null || /var/jb/usr/bin/sbreload 2>/dev/null || true");
+    [self showResult:@"Respring" message:@"SpringBoard will restart."];
 }
 
 - (void)showResult:(NSString *)title message:(NSString *)message {
@@ -332,9 +257,9 @@ static UIImage *DCPIconForBundle(NSString *bid) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 //  Table
-// ─────────────────────────────────────────────────────────────
+// ---------------------------------------------
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -354,7 +279,7 @@ static UIImage *DCPIconForBundle(NSString *bid) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == DCPAppsSection) {
-        return @"Bật app cần fake, rồi kill app đó và mở lại (hoặc Respring). App không chọn sẽ không bị hook.";
+        return @"Toggle an app, then kill and relaunch it (or Respring). Only enabled apps are hooked.";
     }
     return nil;
 }
@@ -385,8 +310,6 @@ static UIImage *DCPIconForBundle(NSString *bid) {
         NSString *bid = app[@"bid"];
         cell.textLabel.text = app[@"name"];
         cell.detailTextLabel.text = bid;
-        UIImage *icon = DCPIconForBundle(bid);
-        if (icon) cell.imageView.image = icon;
 
         UISwitch *toggle = [[UISwitch alloc] init];
         toggle.on = [self.enabledApps containsObject:bid];
