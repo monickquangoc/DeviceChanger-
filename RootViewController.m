@@ -1,9 +1,10 @@
-// RootViewController.m - DeviceChanger Pro 6.1
-// Hardcoded target list (matches DCPTweak.plist filter): Shopee, Shopee VN, Settings.
-// No LSApplicationWorkspace, no private icon API. No system(), no writeToFile for config.
+// RootViewController.m - DeviceChanger Pro 7.0
+// Hardcoded targets (Shopee, Shopee VN, Settings), CFPreferences storage.
+// Wipe / keychain clearing is delegated to the tweak in-process (pending flag + Darwin notification).
 
 #import "RootViewController.h"
 #import <CoreFoundation/CoreFoundation.h>
+#import <Security/Security.h>
 #import <objc/runtime.h>
 #import <spawn.h>
 #import <sys/wait.h>
@@ -14,6 +15,7 @@ extern char **environ;
 
 static CFStringRef const DCPDomainRef = CFSTR("com.outcome.devicechangerpro");
 static NSString * const DCPNotifyRespring = @"com.outcome.devicechanger.respring";
+static NSString * const DCPNotifyWipe = @"com.outcome.devicechanger.wipe";
 
 static const NSInteger DCPProfileSection = 0;
 static const NSInteger DCPAppsSection    = 1;
@@ -38,6 +40,11 @@ static void DCPSet(NSString *key, id value) {
 
 static void DCPSync(void) {
     CFPreferencesAppSynchronize(DCPDomainRef);
+}
+
+static void DCPPostDarwin(NSString *name) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)name, NULL, NULL, true);
 }
 
 // ---------------------------------------------
@@ -77,18 +84,6 @@ static int DCPRunShell(NSString *script) {
 
 @implementation RootViewController
 
-- (NSArray<NSDictionary *> *)targetApps {
-    static NSArray<NSDictionary *> *apps = nil;
-    if (!apps) {
-        apps = @[
-            @{@"bid": @"com.bee.ios",           @"name": @"Shopee"},
-            @{@"bid": @"com.shopee.vn",         @"name": @"Shopee VN"},
-            @{@"bid": @"com.apple.Preferences", @"name": @"Settings"},
-        ];
-    }
-    return apps;
-}
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"DeviceChanger Pro";
@@ -109,10 +104,24 @@ static int DCPRunShell(NSString *script) {
     [self.tableView reloadData];
 }
 
+- (NSArray<NSDictionary *> *)targetApps {
+    static NSArray<NSDictionary *> *apps = nil;
+    if (!apps) {
+        apps = @[
+            @{@"bid": @"com.bee.ios",           @"name": @"Shopee"},
+            @{@"bid": @"com.shopee.vn",         @"name": @"Shopee VN"},
+            @{@"bid": @"com.apple.Preferences", @"name": @"Settings"},
+        ];
+    }
+    return apps;
+}
+
 - (void)loadConfig {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    NSArray<NSString *> *keys = @[@"model", @"name", @"version", @"serial", @"idfv", @"idfa",
-                                  @"carrier", @"lat", @"lon", @"battery", @"batteryState"];
+    NSArray<NSString *> *keys = @[@"model", @"name", @"productname", @"version", @"serial",
+                                  @"udid", @"ecid", @"board", @"ncpu", @"memsize",
+                                  @"idfv", @"idfa", @"carrier", @"lat", @"lon",
+                                  @"battery", @"batteryState", @"btmac", @"wifimac"];
     for (NSString *key in keys) {
         id v = DCPGet(key);
         if (v) d[key] = v;
@@ -161,26 +170,58 @@ static int DCPRunShell(NSString *script) {
     return s;
 }
 
+- (NSString *)randomUDID {
+    NSMutableString *s = [NSMutableString stringWithCapacity:40];
+    for (int i = 0; i < 40; i++) [s appendFormat:@"%x", arc4random_uniform(16)];
+    return s;
+}
+
+- (NSString *)randomECID {
+    uint64_t value = 100000000000000ULL + arc4random_uniform(899999999);
+    return [NSString stringWithFormat:@"%llu", value];
+}
+
 - (NSString *)randomCarrier {
     NSArray *carriers = @[@"Viettel", @"Vinaphone", @"Mobifone"];
     return carriers[arc4random_uniform((uint32_t)carriers.count)];
 }
 
+- (NSString *)randomMAC {
+    NSMutableString *s = [NSMutableString string];
+    for (int i = 0; i < 6; i++) {
+        [s appendFormat:@"%02x", arc4random_uniform(256)];
+        if (i < 5) [s appendString:@":"];
+    }
+    return s;
+}
+
 - (void)randomizeAllValues {
-    NSArray *models = @[@"iPhone9,1", @"iPhone9,3", @"iPhone10,1", @"iPhone10,3"];
-    NSArray *names  = @[@"iPhone 7", @"iPhone 7 Plus", @"iPhone 8", @"iPhone X"];
+    NSArray *models  = @[@"iPhone9,1", @"iPhone9,3", @"iPhone10,1", @"iPhone10,3"];
+    NSArray *names   = @[@"iPhone 7", @"iPhone 7 Plus", @"iPhone 8", @"iPhone X"];
+    NSArray *boards  = @[@"D10AP", @"D11AP", @"D20AP", @"D22AP"];
+    NSArray *ncpus   = @[@2, @2, @6, @6];
+    NSArray *mems    = @[@(2ULL * 1024 * 1024 * 1024), @(3ULL * 1024 * 1024 * 1024),
+                         @(2ULL * 1024 * 1024 * 1024), @(3ULL * 1024 * 1024 * 1024)];
 
     uint32_t idx = arc4random_uniform((uint32_t)models.count);
 
-    self.cfg[@"model"]   = models[idx];
-    self.cfg[@"name"]    = names[idx];
-    self.cfg[@"version"] = @"15.8";
-    self.cfg[@"serial"]  = [self randomSerial];
-    self.cfg[@"idfv"]    = [[NSUUID UUID] UUIDString];
-    self.cfg[@"idfa"]    = [[NSUUID UUID] UUIDString];
-    self.cfg[@"carrier"] = [self randomCarrier];
+    self.cfg[@"Enabled"]      = @YES;
+    self.cfg[@"model"]        = models[idx];
+    self.cfg[@"name"]         = names[idx];
+    self.cfg[@"productname"]  = names[idx];
+    self.cfg[@"board"]        = boards[idx];
+    self.cfg[@"ncpu"]         = ncpus[idx];
+    self.cfg[@"memsize"]      = mems[idx];
+    self.cfg[@"version"]      = @"15.8";
+    self.cfg[@"serial"]       = [self randomSerial];
+    self.cfg[@"udid"]         = [self randomUDID];
+    self.cfg[@"ecid"]         = [self randomECID];
+    self.cfg[@"idfv"]         = [[NSUUID UUID] UUIDString];
+    self.cfg[@"idfa"]         = [[NSUUID UUID] UUIDString];
+    self.cfg[@"carrier"]      = [self randomCarrier];
+    self.cfg[@"btmac"]        = [self randomMAC];
+    self.cfg[@"wifimac"]      = [self randomMAC];
 
-    // Vietnam bounding box
     double lat = 8.0 + ((double)arc4random_uniform(100000) / 100000.0) * 14.0;
     double lon = 102.0 + ((double)arc4random_uniform(100000) / 100000.0) * 7.0;
     self.cfg[@"lat"] = @(lat);
@@ -193,25 +234,44 @@ static int DCPRunShell(NSString *script) {
 - (void)randomizeAll {
     [self randomizeAllValues];
     [self saveAll];
+
+    // Apply immediately: reload tweak config + restart SpringBoard (and Settings exits).
+    DCPPostDarwin(DCPNotifyRespring);
+    DCPRunShell(@"/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null || /var/jb/usr/bin/sbreload 2>/dev/null || true");
+
     [self showResult:@"Randomized"
-             message:[NSString stringWithFormat:@"Applied to %lu selected app(s). Respring to apply.",
+             message:[NSString stringWithFormat:@"Applied to %lu selected app(s). Respring in progress.",
                       (unsigned long)self.enabledApps.count]];
 }
 
 // ---------------------------------------------
-//  Wipe / Backup / Respring
+//  Wipe / Keychain / Backup / Respring
 // ---------------------------------------------
 - (void)wipeShopeeData {
-    NSString *script =
-    @"for d in /var/mobile/Containers/Data/Application/*/; do "
-    @"meta=\"$d.com.apple.mobile_container_manager.metadata.plist\"; "
-    @"[ -f \"$meta\" ] || meta=\"$d/.com.apple.mobile_container_manager.metadata.plist\"; "
-    @"[ -f \"$meta\" ] || continue; "
-    @"if grep -qE 'com\\.bee\\.ios|com\\.shopee\\.vn' \"$meta\" 2>/dev/null; then "
-    @"rm -rf \"$d/Library/Caches/\"* \"$d/Library/Preferences/\"* \"$d/Documents/\"* \"$d/tmp/\"* 2>/dev/null; "
-    @"fi; done";
-    int status = DCPRunShell(script);
-    [self showResult:@"Wipe Shopee" message:(status == 0 ? @"Done." : @"Failed to spawn shell.")];
+    NSArray *targets = @[@"com.bee.ios", @"com.shopee.vn"];
+    DCPSet(@"PendingWipe", targets);
+    DCPSync();
+    DCPPostDarwin(DCPNotifyWipe);
+
+    [self showResult:@"Wipe Shopee"
+             message:@"Request sent. If Shopee/Bee is running it will be wiped and closed now; otherwise it wipes on next launch."];
+}
+
+- (void)clearKeychain {
+    // Own keychain (app group)
+    NSDictionary *q1 = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword};
+    NSDictionary *q2 = @{(__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword};
+    SecItemDelete((__bridge CFDictionaryRef)q1);
+    SecItemDelete((__bridge CFDictionaryRef)q2);
+
+    // Shopee/Bee keychain must be cleared inside their own process
+    NSArray *targets = @[@"com.bee.ios", @"com.shopee.vn"];
+    DCPSet(@"PendingWipe", targets);
+    DCPSync();
+    DCPPostDarwin(DCPNotifyWipe);
+
+    [self showResult:@"Keychain"
+             message:@"Local keychain cleared. Shopee/Bee keychain will be cleared when their process runs (wipe request sent)."];
 }
 
 - (void)backupData {
@@ -240,11 +300,7 @@ static int DCPRunShell(NSString *script) {
 - (void)doRespring {
     [self saveAll];
     [self saveEnabledApps];
-
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         (__bridge CFStringRef)DCPNotifyRespring,
-                                         NULL, NULL, true);
-
+    DCPPostDarwin(DCPNotifyRespring);
     DCPRunShell(@"/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null || /var/jb/usr/bin/sbreload 2>/dev/null || true");
     [self showResult:@"Respring" message:@"SpringBoard will restart."];
 }
@@ -265,7 +321,7 @@ static int DCPRunShell(NSString *script) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == DCPProfileSection) return 3;
     if (section == DCPAppsSection)    return (NSInteger)self.apps.count;
-    return 4;
+    return 5;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -320,9 +376,11 @@ static int DCPRunShell(NSString *script) {
         return cell;
     }
 
-    NSArray *titles = @[@"Random All (1-Click)", @"Wipe Shopee", @"Backup", @"Respring"];
+    NSArray *titles = @[@"Random All (1-Click)", @"Wipe Shopee", @"Clear Keychain",
+                        @"Backup", @"Respring"];
     NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemOrangeColor],
-                        [UIColor systemGreenColor], [UIColor systemRedColor]];
+                        [UIColor systemPurpleColor], [UIColor systemGreenColor],
+                        [UIColor systemRedColor]];
     cell.textLabel.text = titles[indexPath.row];
     cell.textLabel.textColor = colors[indexPath.row];
     return cell;
@@ -348,6 +406,8 @@ static int DCPRunShell(NSString *script) {
     } else if (indexPath.row == 1) {
         [self wipeShopeeData];
     } else if (indexPath.row == 2) {
+        [self clearKeychain];
+    } else if (indexPath.row == 3) {
         [self backupData];
     } else {
         [self doRespring];
