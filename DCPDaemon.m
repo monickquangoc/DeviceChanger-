@@ -52,9 +52,37 @@ static void DCPCallback(CFNotificationCenterRef center, void *observer,
     }
 }
 
+
+static void DCPRunTool(const char *path, char *const argv[]) {
+    pid_t p = 0;
+    if (posix_spawn(&p, path, NULL, NULL, argv, environ) == 0) {
+        int st = 0;
+        waitpid(p, &st, 0);
+    }
+}
+
+static void DCPEnsureLockdownPatch(void) {
+    const char *patched = "/var/jb/usr/libexec/lockdownd.patched";
+    if (access(patched, R_OK) != 0) return;
+
+    if (access("/usr/bin/mount", X_OK) == 0) {
+        char *margv[] = { "/usr/bin/mount", "-o", "bind", (char *)patched,
+                          "/usr/libexec/lockdownd", NULL };
+        DCPRunTool("/usr/bin/mount", margv);
+    }
+
+    const char *lc = "/var/jb/usr/bin/launchctl";
+    if (access(lc, X_OK) == 0) {
+        char *kargv[] = { (char *)lc, "kickstart", "-k", "system/com.apple.lockdownd", NULL };
+        DCPRunTool(lc, kargv);
+    }
+}
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
+        DCPEnsureLockdownPatch();
+
         CFNotificationCenterAddObserver(center, NULL, DCPCallback,
                                         CFSTR("com.outcome.devicechanger.wipe"),
                                         NULL,
