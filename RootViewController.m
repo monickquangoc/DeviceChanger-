@@ -1,6 +1,6 @@
-// RootViewController.m - DeviceChanger Pro 7.0
-// Hardcoded targets (Shopee, Shopee VN, Settings), CFPreferences storage.
-// Wipe / keychain clearing is delegated to the tweak in-process (pending flag + Darwin notification).
+// RootViewController.m - DeviceChanger Pro 7.1
+// Targets: Shopee, Shopee VN, Settings (hardcoded, matches DCPTweak.plist).
+// Random All only saves config (no auto respring). Wipe runs sh -c via posix_spawn + SecItemDelete.
 
 #import "RootViewController.h"
 #import <CoreFoundation/CoreFoundation.h>
@@ -15,7 +15,6 @@ extern char **environ;
 
 static CFStringRef const DCPDomainRef = CFSTR("com.outcome.devicechangerpro");
 static NSString * const DCPNotifyRespring = @"com.outcome.devicechanger.respring";
-static NSString * const DCPNotifyWipe = @"com.outcome.devicechanger.wipe";
 
 static const NSInteger DCPProfileSection = 0;
 static const NSInteger DCPAppsSection    = 1;
@@ -40,11 +39,6 @@ static void DCPSet(NSString *key, id value) {
 
 static void DCPSync(void) {
     CFPreferencesAppSynchronize(DCPDomainRef);
-}
-
-static void DCPPostDarwin(NSString *name) {
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         (__bridge CFStringRef)name, NULL, NULL, true);
 }
 
 // ---------------------------------------------
@@ -234,44 +228,31 @@ static int DCPRunShell(NSString *script) {
 - (void)randomizeAll {
     [self randomizeAllValues];
     [self saveAll];
-
-    // Apply immediately: reload tweak config + restart SpringBoard (and Settings exits).
-    DCPPostDarwin(DCPNotifyRespring);
-    DCPRunShell(@"/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null || /var/jb/usr/bin/sbreload 2>/dev/null || true");
-
     [self showResult:@"Randomized"
-             message:[NSString stringWithFormat:@"Applied to %lu selected app(s). Respring in progress.",
+             message:[NSString stringWithFormat:@"Saved for %lu selected app(s). Press Respring to apply.",
                       (unsigned long)self.enabledApps.count]];
 }
 
 // ---------------------------------------------
-//  Wipe / Keychain / Backup / Respring
+//  Wipe / Backup / Respring
 // ---------------------------------------------
 - (void)wipeShopeeData {
-    NSArray *targets = @[@"com.bee.ios", @"com.shopee.vn"];
-    DCPSet(@"PendingWipe", targets);
-    DCPSync();
-    DCPPostDarwin(DCPNotifyWipe);
+    NSString *script =
+    @"for d in /var/mobile/Containers/Data/Application/*/; do "
+    @"if grep -qE 'com\\.bee\\.ios|com\\.shopee\\.vn' \"$d.com.apple.mobile_container_manager.metadata.plist\" 2>/dev/null; then "
+    @"rm -rf \"$d/Library/Caches/\"* \"$d/Library/Preferences/\"* \"$d/Documents/\"* \"$d/tmp/\"*; "
+    @"fi; done";
 
-    [self showResult:@"Wipe Shopee"
-             message:@"Request sent. If Shopee/Bee is running it will be wiped and closed now; otherwise it wipes on next launch."];
-}
+    int status = DCPRunShell(script);
 
-- (void)clearKeychain {
-    // Own keychain (app group)
     NSDictionary *q1 = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword};
     NSDictionary *q2 = @{(__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword};
     SecItemDelete((__bridge CFDictionaryRef)q1);
     SecItemDelete((__bridge CFDictionaryRef)q2);
 
-    // Shopee/Bee keychain must be cleared inside their own process
-    NSArray *targets = @[@"com.bee.ios", @"com.shopee.vn"];
-    DCPSet(@"PendingWipe", targets);
-    DCPSync();
-    DCPPostDarwin(DCPNotifyWipe);
-
-    [self showResult:@"Keychain"
-             message:@"Local keychain cleared. Shopee/Bee keychain will be cleared when their process runs (wipe request sent)."];
+    [self showResult:@"Wipe Shopee"
+             message:(status == 0 ? @"Shell done. Keychain cleared. Relaunch Shopee/Bee."
+                                  : @"Failed to spawn shell (check no-sandbox entitlement).")];
 }
 
 - (void)backupData {
@@ -285,7 +266,6 @@ static int DCPRunShell(NSString *script) {
         @"cp /var/mobile/Library/Preferences/com.outcome.devicechangerpro.plist \"$tmp/\" 2>/dev/null; "
         @"for d in /var/mobile/Containers/Data/Application/*/; do "
         @"meta=\"$d.com.apple.mobile_container_manager.metadata.plist\"; "
-        @"[ -f \"$meta\" ] || meta=\"$d/.com.apple.mobile_container_manager.metadata.plist\"; "
         @"[ -f \"$meta\" ] || continue; "
         @"if grep -qE 'com\\.bee\\.ios|com\\.shopee\\.vn' \"$meta\" 2>/dev/null; then "
         @"bid=$(basename \"$d\"); mkdir -p \"$tmp/$bid\"; cp -R \"$d/Documents/.\" \"$tmp/$bid/\" 2>/dev/null; "
@@ -300,7 +280,11 @@ static int DCPRunShell(NSString *script) {
 - (void)doRespring {
     [self saveAll];
     [self saveEnabledApps];
-    DCPPostDarwin(DCPNotifyRespring);
+
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)DCPNotifyRespring,
+                                         NULL, NULL, true);
+
     DCPRunShell(@"/var/jb/usr/bin/killall -9 SpringBoard 2>/dev/null || /var/jb/usr/bin/sbreload 2>/dev/null || true");
     [self showResult:@"Respring" message:@"SpringBoard will restart."];
 }
@@ -321,7 +305,7 @@ static int DCPRunShell(NSString *script) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == DCPProfileSection) return 3;
     if (section == DCPAppsSection)    return (NSInteger)self.apps.count;
-    return 5;
+    return 4;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -376,11 +360,9 @@ static int DCPRunShell(NSString *script) {
         return cell;
     }
 
-    NSArray *titles = @[@"Random All (1-Click)", @"Wipe Shopee", @"Clear Keychain",
-                        @"Backup", @"Respring"];
+    NSArray *titles = @[@"Random All (1-Click)", @"Wipe Shopee", @"Backup", @"Respring"];
     NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemOrangeColor],
-                        [UIColor systemPurpleColor], [UIColor systemGreenColor],
-                        [UIColor systemRedColor]];
+                        [UIColor systemGreenColor], [UIColor systemRedColor]];
     cell.textLabel.text = titles[indexPath.row];
     cell.textLabel.textColor = colors[indexPath.row];
     return cell;
@@ -406,8 +388,6 @@ static int DCPRunShell(NSString *script) {
     } else if (indexPath.row == 1) {
         [self wipeShopeeData];
     } else if (indexPath.row == 2) {
-        [self clearKeychain];
-    } else if (indexPath.row == 3) {
         [self backupData];
     } else {
         [self doRespring];

@@ -1,16 +1,13 @@
-// Tweak.xm - DeviceChanger Pro 7.0 (Anti-Detect)
-// Loaded ONLY into: com.bee.ios, com.shopee.vn, com.apple.Preferences
-// No system daemons are touched (hard filter in DCPTweak.plist).
+// Tweak.xm - DeviceChanger Pro 7.1
+// Filter: com.bee.ios, com.shopee.vn, com.apple.Preferences
 //
-// Fake device info + hide jailbreak paths from those 3 apps only.
-// Anti-recursion guards around every path hook.
+// Settings (com.apple.Preferences): ONLY MGCopyAnswer is hooked.
+// Shopee/Bee: full spoof + JB path hiding + WebView JS.
+// No pending-wipe, no auto respring.
 
 #import <Foundation/Foundation.h>
-#import <UIKit/UIKit.h>
-#import <WebKit/WebKit.h>
-#import <CoreLocation/CoreLocation.h>
-#import <AdSupport/AdSupport.h>
-#import <CoreTelephony/CTCarrier.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <Security/Security.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -25,10 +22,10 @@
 
 #define DCP_DOMAIN CFSTR("com.outcome.devicechangerpro")
 #define DCP_NOTIFY_RESP CFSTR("com.outcome.devicechanger.respring")
-#define DCP_NOTIFY_WIPE CFSTR("com.outcome.devicechanger.wipe")
 #define DCP_BUILD "19H370"
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
+extern "C" void MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
 
 static NSDictionary *gCfg = nil;
 static BOOL gInPathHook = NO;
@@ -43,7 +40,7 @@ static NSDictionary *DCPLoadCfg(void) {
     NSArray *keys = @[@"Enabled", @"model", @"name", @"productname", @"version", @"serial",
                       @"udid", @"ecid", @"board", @"ncpu", @"memsize", @"idfv", @"idfa",
                       @"carrier", @"lat", @"lon", @"battery", @"batteryState",
-                      @"btmac", @"wifimac", @"EnabledApps", @"PendingWipe"];
+                      @"btmac", @"wifimac"];
     for (NSString *k in keys) {
         CFPropertyListRef v = CFPreferencesCopyValue((__bridge CFStringRef)k,
                                                      DCP_DOMAIN,
@@ -97,7 +94,7 @@ static CFTypeRef DCPRetainString(NSString *s) {
 }
 
 // ---------------------------------------------
-//  PATH HIDING
+//  PATH HIDING (Shopee/Bee only)
 // ---------------------------------------------
 static const char *kDCPHidden[] = {
     "/var/jb",
@@ -125,17 +122,6 @@ static BOOL DCPIsJailbreakPath(const char *path) {
     return NO;
 }
 
-static BOOL DCPHideForThisProcess(void) {
-    static int cached = -1;
-    if (cached < 0) {
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        cached = ([bid isEqualToString:@"com.bee.ios"] ||
-                  [bid isEqualToString:@"com.shopee.vn"]) ? 1 : 0;
-    }
-    return cached == 1;
-}
-
-// C hooks
 static int (*orig_stat)(const char *, struct stat *);
 static int (*orig_stat64)(const char *, struct stat *);
 static int (*orig_lstat)(const char *, struct stat *);
@@ -144,7 +130,7 @@ static int (*orig_access)(const char *, int);
 static FILE *(*orig_fopen)(const char *, const char *);
 
 static int hk_stat(const char *path, struct stat *buf) {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath(path);
         gInPathHook = NO;
@@ -154,7 +140,7 @@ static int hk_stat(const char *path, struct stat *buf) {
 }
 
 static int hk_stat64(const char *path, struct stat *buf) {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath(path);
         gInPathHook = NO;
@@ -164,7 +150,7 @@ static int hk_stat64(const char *path, struct stat *buf) {
 }
 
 static int hk_lstat(const char *path, struct stat *buf) {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath(path);
         gInPathHook = NO;
@@ -174,7 +160,7 @@ static int hk_lstat(const char *path, struct stat *buf) {
 }
 
 static int hk_lstat64(const char *path, struct stat *buf) {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath(path);
         gInPathHook = NO;
@@ -184,7 +170,7 @@ static int hk_lstat64(const char *path, struct stat *buf) {
 }
 
 static int hk_access(const char *path, int mode) {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath(path);
         gInPathHook = NO;
@@ -194,7 +180,7 @@ static int hk_access(const char *path, int mode) {
 }
 
 static FILE *hk_fopen(const char *path, const char *mode) {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath(path);
         gInPathHook = NO;
@@ -204,7 +190,7 @@ static FILE *hk_fopen(const char *path, const char *mode) {
 }
 
 // ---------------------------------------------
-//  SYSCtl HOOKS
+//  sysctl
 // ---------------------------------------------
 typedef int (*sysctlbyname_t)(const char *, void *, size_t *, void *, size_t);
 static sysctlbyname_t orig_sysctlbyname = NULL;
@@ -253,12 +239,9 @@ static int hk_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *
             if ([k isEqualToString:@"hw.cputype"]) return DCPWriteI(16777228, oldp, oldlenp);
             if ([k isEqualToString:@"hw.cpusubtype"]) return DCPWriteI(0, oldp, oldlenp);
             if ([k isEqualToString:@"kern.osversion"]) return DCPWriteStr(DCP_BUILD, oldp, oldlenp);
-            if (([k isEqualToString:@"hw.ncpu"] ||
-                 [k isEqualToString:@"hw.logicalcpu"] ||
-                 [k isEqualToString:@"hw.logicalcpu_max"] ||
-                 [k isEqualToString:@"hw.physicalcpu"] ||
-                 [k isEqualToString:@"hw.physicalcpu_max"] ||
-                 [k isEqualToString:@"hw.activecpu"]) && DCPHas(@"ncpu")) {
+            if (([k isEqualToString:@"hw.ncpu"] || [k isEqualToString:@"hw.logicalcpu"] ||
+                 [k isEqualToString:@"hw.logicalcpu_max"] || [k isEqualToString:@"hw.physicalcpu"] ||
+                 [k isEqualToString:@"hw.physicalcpu_max"] || [k isEqualToString:@"hw.activecpu"]) && DCPHas(@"ncpu")) {
                 return DCPWriteI((int)DCPInt(@"ncpu", 2), oldp, oldlenp);
             }
             if ([k isEqualToString:@"hw.memsize"] && DCPHas(@"memsize")) {
@@ -292,14 +275,14 @@ static CFTypeRef hk_MGCopyAnswer(CFStringRef key) {
         if (key && DCPEnabled()) {
             NSString *k = (__bridge NSString *)key;
             NSString *v = nil;
-            if ([k isEqualToString:@"SerialNumber"])            v = DCPStr(@"serial");
-            else if ([k isEqualToString:@"ProductType"])        v = DCPStr(@"model");
-            else if ([k isEqualToString:@"ProductVersion"])     v = DCPStr(@"version");
-            else if ([k isEqualToString:@"UniqueDeviceID"])     v = DCPStr(@"udid");
+            if ([k isEqualToString:@"SerialNumber"])                v = DCPStr(@"serial");
+            else if ([k isEqualToString:@"ProductType"])            v = DCPStr(@"model");
+            else if ([k isEqualToString:@"ProductVersion"])         v = DCPStr(@"version");
+            else if ([k isEqualToString:@"UniqueDeviceID"])         v = DCPStr(@"udid");
             else if ([k isEqualToString:@"UserAssignedDeviceName"]) v = DCPStr(@"name");
-            else if ([k isEqualToString:@"ProductName"])        v = DCPStr(@"productname");
-            else if ([k isEqualToString:@"BluetoothAddress"])   v = DCPStr(@"btmac");
-            else if ([k isEqualToString:@"WiFiAddress"])        v = DCPStr(@"wifimac");
+            else if ([k isEqualToString:@"ProductName"])            v = DCPStr(@"productname");
+            else if ([k isEqualToString:@"BluetoothAddress"])       v = DCPStr(@"btmac");
+            else if ([k isEqualToString:@"WiFiAddress"])            v = DCPStr(@"wifimac");
             if (v.length) return DCPRetainString(v);
         }
     } @catch (NSException *e) { (void)e; }
@@ -328,240 +311,191 @@ static CFTypeRef hk_IOReg(uint32_t entry, CFStringRef key, CFAllocatorRef alloc,
     return orig_IOReg ? orig_IOReg(entry, key, alloc, options) : NULL;
 }
 
-static void DCPInstallCHooks(void) {
-    @try {
-        void *s;
-        s = dlsym(RTLD_DEFAULT, "stat");
-        if (s) MSHookFunction(s, (void *)hk_stat, (void **)&orig_stat);
-        s = dlsym(RTLD_DEFAULT, "stat$INODE64");
-        if (s) MSHookFunction(s, (void *)hk_stat64, (void **)&orig_stat64);
-        s = dlsym(RTLD_DEFAULT, "lstat");
-        if (s) MSHookFunction(s, (void *)hk_lstat, (void **)&orig_lstat);
-        s = dlsym(RTLD_DEFAULT, "lstat$INODE64");
-        if (s) MSHookFunction(s, (void *)hk_lstat64, (void **)&orig_lstat64);
-        s = dlsym(RTLD_DEFAULT, "access");
-        if (s) MSHookFunction(s, (void *)hk_access, (void **)&orig_access);
-        s = dlsym(RTLD_DEFAULT, "fopen");
-        if (s) MSHookFunction(s, (void *)hk_fopen, (void **)&orig_fopen);
-        s = dlsym(RTLD_DEFAULT, "sysctlbyname");
-        if (s) MSHookFunction(s, (void *)hk_sysctlbyname, (void **)&orig_sysctlbyname);
-        s = dlsym(RTLD_DEFAULT, "sysctl");
-        if (s) MSHookFunction(s, (void *)hk_sysctl, (void **)&orig_sysctl);
-
-        void *mg = dlsym(RTLD_DEFAULT, "MGCopyAnswer");
-        if (!mg) {
-            void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
-            if (h) mg = dlsym(h, "MGCopyAnswer");
-        }
-        if (mg) MSHookFunction(mg, (void *)hk_MGCopyAnswer, (void **)&orig_MG);
-
-        void *io = dlsym(RTLD_DEFAULT, "IORegistryEntryCreateCFProperty");
-        if (!io) {
-            void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-            if (h) io = dlsym(h, "IORegistryEntryCreateCFProperty");
-        }
-        if (io) MSHookFunction(io, (void *)hk_IOReg, (void **)&orig_IOReg);
-    } @catch (NSException *e) { (void)e; }
-}
-
 // ---------------------------------------------
-//  WIPE (in-process, has own sandbox + keychain access)
+//  ObjC hooks (manual, so per-app install is possible)
 // ---------------------------------------------
-static void DCPWipeOwnData(void) {
-    @try {
-        NSString *home = NSHomeDirectory();
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSArray *subs = @[@"Library/Caches", @"Library/Preferences", @"Library/WebKit",
-                          @"Library/HTTPStorages", @"Library/Cookies",
-                          @"Library/Saved Application State", @"Documents", @"tmp"];
-        for (NSString *sub in subs) {
-            NSString *dir = [home stringByAppendingPathComponent:sub];
-            NSArray *items = [fm contentsOfDirectoryAtPath:dir error:NULL];
-            for (NSString *item in items) {
-                [fm removeItemAtPath:[dir stringByAppendingPathComponent:item] error:NULL];
-            }
-        }
+static IMP orig_uid_name, orig_uid_model, orig_uid_sysver, orig_uid_idfv,
+           orig_uid_batt, orig_uid_battstate;
+static IMP orig_idfa, orig_loc_location, orig_carrier_name, orig_webview_init;
+static IMP orig_fm_exists, orig_fm_exists_dir;
 
-        NSDictionary *q1 = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword};
-        NSDictionary *q2 = @{(__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword};
-        SecItemDelete((__bridge CFDictionaryRef)q1);
-        SecItemDelete((__bridge CFDictionaryRef)q2);
-
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        NSArray *pending = gCfg[@"PendingWipe"];
-        if ([pending isKindOfClass:[NSArray class]]) {
-            NSMutableArray *rest = [NSMutableArray arrayWithArray:pending];
-            [rest removeObject:bid];
-            CFPreferencesSetAppValue(CFSTR("PendingWipe"),
-                                     (__bridge CFPropertyListRef)rest,
-                                     DCP_DOMAIN);
-            CFPreferencesAppSynchronize(DCP_DOMAIN);
-        }
-    } @catch (NSException *e) { (void)e; }
+static NSString *hk_uid_name(id self, SEL _cmd) {
+    NSString *v = (DCPEnabled() ? DCPStr(@"name") : nil);
+    if (v.length) return v;
+    return orig_uid_name ? ((NSString *(*)(id, SEL))orig_uid_name)(self, _cmd) : nil;
 }
 
-// ---------------------------------------------
-//  UIDevice / ASIdentifierManager / CLLocationManager / CTCarrier
-// ---------------------------------------------
-%hook UIDevice
-- (NSString *)name {
-    @try { NSString *v = DCPStr(@"name"); if (v.length) return v; } @catch (NSException *e) { (void)e; }
-    return %orig;
+static NSString *hk_uid_model(id self, SEL _cmd) {
+    NSString *v = (DCPEnabled() ? DCPStr(@"model") : nil);
+    if (v.length) return v;
+    return orig_uid_model ? ((NSString *(*)(id, SEL))orig_uid_model)(self, _cmd) : nil;
 }
-- (NSString *)model {
-    @try { NSString *v = DCPStr(@"model"); if (v.length) return v; } @catch (NSException *e) { (void)e; }
-    return %orig;
+
+static NSString *hk_uid_sysver(id self, SEL _cmd) {
+    NSString *v = (DCPEnabled() ? DCPStr(@"version") : nil);
+    if (v.length) return v;
+    return orig_uid_sysver ? ((NSString *(*)(id, SEL))orig_uid_sysver)(self, _cmd) : nil;
 }
-- (NSString *)systemVersion {
-    @try { NSString *v = DCPStr(@"version"); if (v.length) return v; } @catch (NSException *e) { (void)e; }
-    return %orig;
-}
-- (NSUUID *)identifierForVendor {
-    @try {
+
+static id hk_uid_idfv(id self, SEL _cmd) {
+    if (DCPEnabled()) {
         NSString *s = DCPStr(@"idfv");
-        if (s.length) { NSUUID *u = [[NSUUID alloc] initWithUUIDString:s]; if (u) return u; }
-    } @catch (NSException *e) { (void)e; }
-    return %orig;
+        if (s.length) {
+            NSUUID *u = [[NSUUID alloc] initWithUUIDString:s];
+            if (u) return u;
+        }
+    }
+    return orig_uid_idfv ? ((id (*)(id, SEL))orig_uid_idfv)(self, _cmd) : nil;
 }
-- (float)batteryLevel {
-    @try { if (DCPHas(@"battery")) return (float)DCPDouble(@"battery", -1.0); } @catch (NSException *e) { (void)e; }
-    return %orig;
-}
-- (UIDeviceBatteryState)batteryState {
-    @try { if (DCPHas(@"batteryState")) return (UIDeviceBatteryState)[(NSNumber *)gCfg[@"batteryState"] integerValue]; } @catch (NSException *e) { (void)e; }
-    return %orig;
-}
-%end
 
-%hook ASIdentifierManager
-- (NSUUID *)advertisingIdentifier {
-    @try {
+static float hk_uid_batt(id self, SEL _cmd) {
+    if (DCPEnabled() && DCPHas(@"battery")) return (float)DCPDouble(@"battery", -1.0);
+    return orig_uid_batt ? ((float (*)(id, SEL))orig_uid_batt)(self, _cmd) : -1.0f;
+}
+
+static long hk_uid_battstate(id self, SEL _cmd) {
+    if (DCPEnabled() && DCPHas(@"batteryState")) return (long)[(NSNumber *)gCfg[@"batteryState"] integerValue];
+    return orig_uid_battstate ? ((long (*)(id, SEL))orig_uid_battstate)(self, _cmd) : 0;
+}
+
+static id hk_idfa(id self, SEL _cmd) {
+    if (DCPEnabled()) {
         NSString *s = DCPStr(@"idfa");
-        if (s.length) { NSUUID *u = [[NSUUID alloc] initWithUUIDString:s]; if (u) return u; }
-    } @catch (NSException *e) { (void)e; }
-    return %orig;
+        if (s.length) {
+            NSUUID *u = [[NSUUID alloc] initWithUUIDString:s];
+            if (u) return u;
+        }
+    }
+    return orig_idfa ? ((id (*)(id, SEL))orig_idfa)(self, _cmd) : nil;
 }
-%end
 
-%hook CLLocationManager
-- (CLLocation *)location {
-    @try {
-        if (DCPHas(@"lat") && DCPHas(@"lon")) {
-            CLLocation *loc = [[CLLocation alloc] initWithLatitude:[(NSNumber *)gCfg[@"lat"] doubleValue]
-                                                        longitude:[(NSNumber *)gCfg[@"lon"] doubleValue]];
+static id hk_loc_location(id self, SEL _cmd) {
+    if (DCPEnabled() && DCPHas(@"lat") && DCPHas(@"lon")) {
+        Class cls = objc_getClass("CLLocation");
+        if (cls) {
+            id allocd = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
+            id loc = ((id (*)(id, SEL, double, double))objc_msgSend)(allocd,
+                                                                     sel_registerName("initWithLatitude:longitude:"),
+                                                                     DCPDouble(@"lat", 0.0),
+                                                                     DCPDouble(@"lon", 0.0));
             if (loc) return loc;
         }
-    } @catch (NSException *e) { (void)e; }
-    return %orig;
+    }
+    return orig_loc_location ? ((id (*)(id, SEL))orig_loc_location)(self, _cmd) : nil;
 }
-%end
 
-%hook CTCarrier
-- (NSString *)carrierName {
-    @try { NSString *v = DCPStr(@"carrier"); if (v.length) return v; } @catch (NSException *e) { (void)e; }
-    return %orig;
+static NSString *hk_carrier_name(id self, SEL _cmd) {
+    NSString *v = (DCPEnabled() ? DCPStr(@"carrier") : nil);
+    if (v.length) return v;
+    return orig_carrier_name ? ((NSString *(*)(id, SEL))orig_carrier_name)(self, _cmd) : nil;
 }
-%end
 
-// ---------------------------------------------
-//  NSFileManager
-// ---------------------------------------------
-%hook NSFileManager
-- (BOOL)fileExistsAtPath:(NSString *)path {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+static BOOL hk_fm_exists(id self, SEL _cmd, NSString *path) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath([path UTF8String]);
         gInPathHook = NO;
         if (hide) return NO;
     }
-    return %orig;
+    return orig_fm_exists ? ((BOOL (*)(id, SEL, id))orig_fm_exists)(self, _cmd, path) : NO;
 }
-- (BOOL)fileExistsAtPath:(NSString *)path isDirectory:(BOOL *)isDir {
-    if (!gInPathHook && DCPHideForThisProcess()) {
+
+static BOOL hk_fm_exists_dir(id self, SEL _cmd, NSString *path, BOOL *isDir) {
+    if (!gInPathHook) {
         gInPathHook = YES;
         BOOL hide = DCPIsJailbreakPath([path UTF8String]);
         gInPathHook = NO;
         if (hide) { if (isDir) *isDir = NO; return NO; }
     }
-    return %orig;
-}
-%end
-
-// ---------------------------------------------
-//  WKWebView JS
-// ---------------------------------------------
-static NSString *DCPScript(void) {
-    return @"(function(){try{"
-            "var d=Object.defineProperty;"
-            "d(navigator,'hardwareConcurrency',{get:function(){return 2;}});"
-            "d(navigator,'platform',{get:function(){return 'iPhone';}});"
-            "var gp=WebGLRenderingContext.prototype.getParameter;"
-            "WebGLRenderingContext.prototype.getParameter=function(p){"
-            " if(p===37445) return 'Apple Inc.';"
-            " if(p===37446) return 'Apple GPU';"
-            " return gp.apply(this,arguments);};"
-            "var td=HTMLCanvasElement.prototype.toDataURL;"
-            "HTMLCanvasElement.prototype.toDataURL=function(){"
-            " return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';};"
-            "var gi=CanvasRenderingContext2D.prototype.getImageData;"
-            "CanvasRenderingContext2D.prototype.getImageData=function(x,y,w,h){"
-            " var data=gi.apply(this,arguments);"
-            " for(var i=0;i<data.data.length;i+=4){data.data[i]=(data.data[i]+1)%256;}"
-            " return data;};"
-            "}catch(e){}})();";
+    return orig_fm_exists_dir ? ((BOOL (*)(id, SEL, id, BOOL *))orig_fm_exists_dir)(self, _cmd, path, isDir) : NO;
 }
 
-%hook WKWebView
-- (instancetype)initWithFrame:(CGRect)frame configuration:(WKWebViewConfiguration *)configuration {
-    WKWebView *v = %orig;
+static id hk_webview_init(id self, SEL _cmd, CGRect frame, id configuration) {
+    id view = orig_webview_init
+        ? ((id (*)(id, SEL, CGRect, id))orig_webview_init)(self, _cmd, frame, configuration)
+        : nil;
     @try {
-        if (configuration && DCPEnabled()) {
-            WKUserContentController *ucc = configuration.userContentController;
-            if (ucc) {
-                WKUserScript *script = [[WKUserScript alloc] initWithSource:DCPScript()
-                                                               injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                            forMainFrameOnly:YES];
-                [ucc addUserScript:script];
+        if (view && configuration && DCPEnabled()) {
+            SEL uccSel = sel_registerName("userContentController");
+            id ucc = ((id (*)(id, SEL))objc_msgSend)(configuration, uccSel);
+            Class scriptCls = objc_getClass("WKUserScript");
+            if (ucc && scriptCls) {
+                static const char *js =
+                    "(function(){try{"
+                    "Object.defineProperty(navigator,'hardwareConcurrency',{get:function(){return 2;}});"
+                    "var gp=WebGLRenderingContext.prototype.getParameter;"
+                    "WebGLRenderingContext.prototype.getParameter=function(p){"
+                    "if(p===37445)return 'Apple Inc.';"
+                    "if(p===37446)return 'Apple GPU';"
+                    "return gp.apply(this,arguments);};"
+                    "HTMLCanvasElement.prototype.toDataURL=function(){"
+                    "return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';};"
+                    "}catch(e){}})();";
+                id source = [NSString stringWithUTF8String:js];
+                id allocd = ((id (*)(id, SEL))objc_msgSend)((id)scriptCls, sel_registerName("alloc"));
+                id script = ((id (*)(id, SEL, id, long, BOOL))objc_msgSend)(allocd,
+                                                                             sel_registerName("initWithSource:injectionTime:forMainFrameOnly:"),
+                                                                             source, (long)0, (BOOL)YES);
+                if (script) ((void (*)(id, SEL, id))objc_msgSend)(ucc, sel_registerName("addUserScript:"), script);
             }
         }
     } @catch (NSException *e) { (void)e; }
-    return v;
+    return view;
 }
-%end
+
+// ---------------------------------------------
+//  INSTALL
+// ---------------------------------------------
+static void DCPHookClass(const char *clsName, const char *selName, IMP imp, IMP *orig) {
+    Class cls = objc_getClass(clsName);
+    if (!cls) return;
+    SEL sel = sel_registerName(selName);
+    if (!class_getInstanceMethod(cls, sel)) return;
+    MSHookMessageEx(cls, sel, imp, orig);
+}
+
+static void DCPHookMG(void) {
+    void *mg = dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+    if (!mg) {
+        void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+        if (h) mg = dlsym(h, "MGCopyAnswer");
+    }
+    if (mg) MSHookFunction(mg, (void *)hk_MGCopyAnswer, (void **)&orig_MG);
+}
+
+static void DCPHookSymbols(void) {
+    void *s;
+    s = dlsym(RTLD_DEFAULT, "sysctlbyname");
+    if (s) MSHookFunction(s, (void *)hk_sysctlbyname, (void **)&orig_sysctlbyname);
+    s = dlsym(RTLD_DEFAULT, "sysctl");
+    if (s) MSHookFunction(s, (void *)hk_sysctl, (void **)&orig_sysctl);
+    s = dlsym(RTLD_DEFAULT, "stat");
+    if (s) MSHookFunction(s, (void *)hk_stat, (void **)&orig_stat);
+    s = dlsym(RTLD_DEFAULT, "stat$INODE64");
+    if (s) MSHookFunction(s, (void *)hk_stat64, (void **)&orig_stat64);
+    s = dlsym(RTLD_DEFAULT, "lstat");
+    if (s) MSHookFunction(s, (void *)hk_lstat, (void **)&orig_lstat);
+    s = dlsym(RTLD_DEFAULT, "lstat$INODE64");
+    if (s) MSHookFunction(s, (void *)hk_lstat64, (void **)&orig_lstat64);
+    s = dlsym(RTLD_DEFAULT, "access");
+    if (s) MSHookFunction(s, (void *)hk_access, (void **)&orig_access);
+    s = dlsym(RTLD_DEFAULT, "fopen");
+    if (s) MSHookFunction(s, (void *)hk_fopen, (void **)&orig_fopen);
+
+    void *io = dlsym(RTLD_DEFAULT, "IORegistryEntryCreateCFProperty");
+    if (!io) {
+        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+        if (h) io = dlsym(h, "IORegistryEntryCreateCFProperty");
+    }
+    if (io) MSHookFunction(io, (void *)hk_IOReg, (void **)&orig_IOReg);
+}
 
 // ---------------------------------------------
 //  NOTIFICATIONS
 // ---------------------------------------------
-static void DCPOnRespring(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
+static void DCPOnRespring(CFNotificationCenterRef c, void *o, CFStringRef n,
+                          const void *obj, CFDictionaryRef u) {
     DCPReloadCfg();
-    @try {
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        if ([bid isEqualToString:@"com.apple.Preferences"]) exit(0);
-    } @catch (NSException *e) { (void)e; }
-}
-
-static void DCPOnWipe(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) {
-    @try {
-        DCPReloadCfg();
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        if ([bid isEqualToString:@"com.bee.ios"] || [bid isEqualToString:@"com.shopee.vn"]) {
-            DCPWipeOwnData();
-            sleep(1);
-            exit(0);
-        }
-    } @catch (NSException *e) { (void)e; }
-}
-
-static void DCPCheckPendingWipe(void) {
-    @try {
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        NSArray *pending = gCfg[@"PendingWipe"];
-        if ([pending isKindOfClass:[NSArray class]] && [pending containsObject:bid]) {
-            DCPWipeOwnData();
-            sleep(1);
-            exit(0);
-        }
-    } @catch (NSException *e) { (void)e; }
 }
 
 // ---------------------------------------------
@@ -571,14 +505,38 @@ static void DCPCheckPendingWipe(void) {
     @try {
         DCPReloadCfg();
 
-        CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
-        CFNotificationCenterAddObserver(center, NULL, DCPOnRespring, DCP_NOTIFY_RESP, NULL,
-                                        CFNotificationSuspensionBehaviorDeliverImmediately);
-        CFNotificationCenterAddObserver(center, NULL, DCPOnWipe, DCP_NOTIFY_WIPE, NULL,
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                                        DCPOnRespring, DCP_NOTIFY_RESP, NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
 
-        DCPInstallCHooks();
-    } @catch (NSException *e) { (void)e; }
+        // Settings: ONLY MGCopyAnswer. Nothing else. No path hooks, no sysctl hooks.
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            DCPHookMG();
+            return;
+        }
 
-    DCPCheckPendingWipe();
+        // Shopee / Bee: full spoof + JB hiding + WebView.
+        DCPHookMG();
+        DCPHookSymbols();
+
+        DCPHookClass("UIDevice", "name",                (IMP)hk_uid_name,      &orig_uid_name);
+        DCPHookClass("UIDevice", "model",               (IMP)hk_uid_model,     &orig_uid_model);
+        DCPHookClass("UIDevice", "systemVersion",       (IMP)hk_uid_sysver,    &orig_uid_sysver);
+        DCPHookClass("UIDevice", "identifierForVendor", (IMP)hk_uid_idfv,      &orig_uid_idfv);
+        DCPHookClass("UIDevice", "batteryLevel",        (IMP)hk_uid_batt,      &orig_uid_batt);
+        DCPHookClass("UIDevice", "batteryState",        (IMP)hk_uid_battstate, &orig_uid_battstate);
+
+        DCPHookClass("ASIdentifierManager", "advertisingIdentifier", (IMP)hk_idfa, &orig_idfa);
+        DCPHookClass("CLLocationManager", "location", (IMP)hk_loc_location, &orig_loc_location);
+        DCPHookClass("CTCarrier", "carrierName", (IMP)hk_carrier_name, &orig_carrier_name);
+
+        DCPHookClass("NSFileManager", "fileExistsAtPath:", (IMP)hk_fm_exists, &orig_fm_exists);
+        DCPHookClass("NSFileManager", "fileExistsAtPath:isDirectory:", (IMP)hk_fm_exists_dir, &orig_fm_exists_dir);
+
+        DCPHookClass("WKWebView", "initWithFrame:configuration:", (IMP)hk_webview_init, &orig_webview_init);
+    } @catch (NSException *e) {
+        (void)e;
+    }
 }
