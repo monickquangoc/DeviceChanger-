@@ -522,7 +522,7 @@ static void DCPHookPaths(void) {
     if (s) MSHookFunction(s, (void *)hk_fopen, (void **)&orig_fopen);
 }
 
-static void DCPHookObjC(void) {
+static void DCPHookBasic(void) {
     DCPHookClass("UIDevice", "name",                (IMP)hk_uid_name,      &orig_uid_name);
     DCPHookClass("UIDevice", "model",               (IMP)hk_uid_model,     &orig_uid_model);
     DCPHookClass("UIDevice", "systemVersion",       (IMP)hk_uid_sysver,    &orig_uid_sysver);
@@ -532,6 +532,9 @@ static void DCPHookObjC(void) {
     DCPHookClass("ASIdentifierManager", "advertisingIdentifier", (IMP)hk_idfa, &orig_idfa);
     DCPHookClass("CLLocationManager", "location",   (IMP)hk_loc_location,  &orig_loc_location);
     DCPHookClass("CTCarrier", "carrierName",        (IMP)hk_carrier_name,  &orig_carrier_name);
+}
+
+static void DCPHookPathy(void) {
     DCPHookClass("NSFileManager", "fileExistsAtPath:", (IMP)hk_fm_exists, &orig_fm_exists);
     DCPHookClass("NSFileManager", "fileExistsAtPath:isDirectory:", (IMP)hk_fm_exists_dir, &orig_fm_exists_dir);
     DCPHookClass("WKWebView", "initWithFrame:configuration:", (IMP)hk_webview_init, &orig_webview_init);
@@ -634,6 +637,7 @@ static void DCPOnWipe(CFNotificationCenterRef c, void *o, CFStringRef n,
         if ([bid isEqualToString:@"com.apple.Preferences"]) {
             DCPHookMG();
             DCPHookIOKit();
+            DCPHookBasic();
             return;
         }
 
@@ -643,7 +647,8 @@ static void DCPOnWipe(CFNotificationCenterRef c, void *o, CFStringRef n,
             DCPHookIOKit();
             DCPHookSysctl();
             DCPHookPaths();
-            DCPHookObjC();
+            DCPHookBasic();
+            DCPHookPathy();
 
             if (gCfg[@"KeychainWipe"]) {
                 NSDictionary *kq1 = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword};
@@ -654,6 +659,13 @@ static void DCPOnWipe(CFNotificationCenterRef c, void *o, CFStringRef n,
                 CFPreferencesAppSynchronize(DCP_DOMAIN);
             }
             return;
+        }
+
+        // Unknown bundle id (some system apps): fake basic info too.
+        if (!bid || bid.length == 0) {
+            DCPHookMG();
+            DCPHookIOKit();
+            DCPHookBasic();
         }
     } @catch (NSException *e) {
         (void)e;
